@@ -1,0 +1,64 @@
+# Unreal Engine generated files
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+
+# 不上传游戏资产、蓝图、地图等
+Content/
+
+# IDE files
+.vs/
+.idea/
+.vscode/
+*.sln
+*.suo
+*.user
+*.VC.db
+*.opensdf
+*.sdf
+*.xcodeproj
+*.xcworkspace
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Plugin generated files and assets
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+Plugins/*/Saved/
+Plugins/*/Content/
+# Third-party plugin
+Plugins/Electron7ad48aeb5e8aV16/
+_PatchBackup/
+
+# Local asset payloads, research evidence, backups and packaged builds.
+# The source-only repository requires separately supplied Assets/ and Content/.
+/Assets/
+/Backups/
+/Dist/
+/Research/
+__pycache__/
+*.py[cod]
+
+# Project-local OpenCode/DeepSeek handoff; kept outside the core-code commit.
+/.opencode/
+
+# Historical deployment, extraction and reporting tools (retained locally).
+/Tools/Deploy.ps1
+/Tools/DeployIteration2.ps1
+/Tools/SyncCode.ps1
+/Tools/convert_ocean_v2_textures.py
+/Tools/extract_ocean_v2.py
+/Tools/foam_atlas_strands.hlsl
+/Tools/prepare_filament_water.py
+/Tools/write_ocean_v2_report.py
+/Tools/write_validation_report.py
+
+# Test results and experiment payloads stay local; source diagnostics stay tracked.
+/TestResults/
+/TestData/
+/AutomationReports/
+/Experiments/
+/Captures/

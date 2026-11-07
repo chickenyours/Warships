@@ -1,0 +1,10 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0",
+  "FriendlyName": "Naval Spectral Ocean",
+  "Description": "RDG implementation of the recovered JONSWAP / inverse FFT water pipeline.",
+  "Category": "Rendering",
+  "CanContainContent": false,
+  "Modules": [{ "Name": "OceanFFT", "Type": "Runtime", "LoadingPhase": "PostConfigInit" }]
+}

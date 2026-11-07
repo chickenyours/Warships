@@ -1,0 +1,116 @@
+#include "/Engine/Public/Platform.ush"
+
+// Recovered source uses positive-sign unnormalised transforms. See Research/ocean_v2.
+// Here frequencies are wrapped (DC at 0), replacing the source's centred-index ifftshift.
+#define FFT_N 256
+#define FFT_LOG 8
+#define TAU 6.283185307179586
+
+float SimulationTime;
+float PatchLength;
+float WaterDepth;
+Texture2D<float4> InitialSpectrum;
+RWTexture2D<float4> SpectrumOutput;
+
+[numthreads(8, 8, 1)]
+void EvolveCS(uint3 Id : SV_DispatchThreadID)
+{
+    int2 Index = int2(Id.xy);
+    int2 SignedIndex = int2(Index.x < FFT_N / 2 ? Index.x : Index.x - FFT_N,
+                           Index.y < FFT_N / 2 ? Index.y : Index.y - FFT_N);
+    float2 K = float2(SignedIndex) * (TAU / PatchLength);
+    float Magnitude = length(K);
+    if (Magnitude < 1.e-7) { SpectrumOutput[Id.xy] = 0; return; }
+    float4 H0 = InitialSpectrum.Load(int3(Id.xy, 0));
+    float Omega = sqrt(9.81 * Magnitude * tanh(min(Magnitude * WaterDepth, 20.0)));
+    float S, C;
+    sincos(Omega * SimulationTime, S, C);
+    float2 H = float2((H0.x + H0.z) * C - (H0.y + H0.w) * S,
+                     (H0.y - H0.w) * C + (H0.x - H0.z) * S);
+    float2 UnitK = K / Magnitude;
+    float2 PackedHorizontal = float2(UnitK.y * H.x + UnitK.x * H.y,
+                                    UnitK.y * H.y - UnitK.x * H.x);
+    // Nyquist axes have no signed counterpart; suppress odd displacement multipliers.
+    if (Index.x == FFT_N / 2 || Index.y == FFT_N / 2) { H = 0; PackedHorizontal = 0; }
+    SpectrumOutput[Id.xy] = float4(H, PackedHorizontal);
+}
+
+uint TransformAxis;
+Texture2D<float4> TransformInput;
+RWTexture2D<float4> TransformOutput;
+groupshared float4 FFTShared[FFT_N];
+
+float2 ComplexMultiply(float2 A, float2 B) { return float2(A.x*B.x-A.y*B.y, A.x*B.y+A.y*B.x); }
+
+[numthreads(FFT_N, 1, 1)]
+void TransformCS(uint3 Group : SV_GroupID, uint Thread : SV_GroupIndex)
+{
+    uint Reverse = reversebits(Thread) >> (32 - FFT_LOG);
+    uint2 InputXY = TransformAxis == 0 ? uint2(Reverse, Group.x) : uint2(Group.x, Reverse);
+    FFTShared[Thread] = TransformInput.Load(int3(InputXY, 0));
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint Stage = 1; Stage <= FFT_LOG; ++Stage)
+    {
+        uint Width = 1u << Stage;
+        uint HalfWidth = Width >> 1;
+        uint Offset = Thread & (HalfWidth - 1);
+        uint Base = (Thread & ~(Width - 1)) + Offset;
+        float S, C;
+        sincos(TAU * float(Offset) / float(Width), S, C);
+        float4 A = FFTShared[Base];
+        float4 B = FFTShared[Base + HalfWidth];
+        B = float4(ComplexMultiply(B.xy, float2(C,S)), ComplexMultiply(B.zw, float2(C,S)));
+        float4 Result = (Thread & HalfWidth) ? A - B : A + B;
+        GroupMemoryBarrierWithGroupSync();
+        FFTShared[Thread] = Result;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint2 OutputXY = TransformAxis == 0 ? uint2(Thread, Group.x) : uint2(Group.x, Thread);
+    TransformOutput[OutputXY] = FFTShared[Thread];
+}
+
+float ChoppyScale;
+float FrameDelta;
+float FoamFadeRate;
+float FoamCoverage;
+float SpatialUnitToMeters;
+Texture2D<float4> SpatialInput;
+Texture2D<float4> PreviousGradient;
+RWTexture2D<float4> DisplacementOutput;
+RWTexture2D<float4> GradientOutput;
+RWTexture2D<float4> MomentsOutput;
+
+float3 DisplacementAt(int2 P)
+{
+    float4 Field = SpatialInput.Load(int3(P & (FFT_N - 1), 0));
+    return float3(Field.zw * ChoppyScale, Field.x);
+}
+
+[numthreads(8, 8, 1)]
+void ResolveCS(uint3 Id : SV_DispatchThreadID)
+{
+    int2 P = int2(Id.xy);
+    float3 D = DisplacementAt(P);
+    float DerivativeScale = float(FFT_N) / (2.0 * PatchLength);
+    float3 Dx = (DisplacementAt(P + int2(1,0)) - DisplacementAt(P - int2(1,0))) * DerivativeScale;
+    float3 Dy = (DisplacementAt(P + int2(0,1)) - DisplacementAt(P - int2(0,1))) * DerivativeScale;
+    // fft256_cs_002 uses g_tileSizeX2 for slope and N/Patch for the Jacobian.
+    float J = (1.0 + 2.0*Dx.x) * (1.0 + 2.0*Dy.y) - 4.0*Dy.x*Dx.y;
+    float2 Slope = float2(Dx.z, Dy.z);
+    float History = (PreviousGradient.Load(int3((P + int2(1,0)) & (FFT_N-1),0)).z
+        + PreviousGradient.Load(int3((P - int2(1,0)) & (FFT_N-1),0)).z
+        + PreviousGradient.Load(int3((P + int2(0,1)) & (FFT_N-1),0)).z
+        + PreviousGradient.Load(int3((P - int2(0,1)) & (FFT_N-1),0)).z) * .25;
+    float Dt = min(FrameDelta, .04);
+    float T = saturate((J + 5.0 - 5.0 * FoamCoverage) * .2);
+    float Injection = 1.0 - T*T*(3.0 - 2.0*T);
+    float Foam = saturate(History * max(0.0, 1.0 - FoamFadeRate*Dt) + Dt * Injection);
+    DisplacementOutput[P] = float4(D * SpatialUnitToMeters, abs(SpatialInput.Load(int3(P,0)).y) * SpatialUnitToMeters);
+    float2 RawHorizontalSum = SpatialInput.Load(int3((P+int2(-1,0))&(FFT_N-1),0)).zw
+        + SpatialInput.Load(int3((P+int2(1,0))&(FFT_N-1),0)).zw
+        + SpatialInput.Load(int3((P+int2(0,-1))&(FFT_N-1),0)).zw
+        + SpatialInput.Load(int3((P+int2(0,1))&(FFT_N-1),0)).zw;
+    float SurfaceU = .3 * (1 + min(length(RawHorizontalSum)*.25,1.7) - smoothstep(-1.2,1.8,J));
+    GradientOutput[P] = float4(Slope, Foam, SurfaceU);
+    MomentsOutput[P] = float4(Slope * Slope, Slope.x * Slope.y, J);
+}

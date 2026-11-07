@@ -1,0 +1,95 @@
+#include "/Engine/Public/Platform.ush"
+
+int2 OriginDelta;
+float2 ShipOffset;
+float2 Heading;
+float2 HalfExtent;
+float ShipDisturbance;
+float DeltaSeconds;
+float CellSize;
+uint Resolution;
+Texture2D<float4> PreviousState;
+Texture2D<float2> MovedState;
+Texture2D<float> ObstacleInput;
+Texture2D<float2> PropagatedState;
+RWTexture2D<float2> MovedOutput;
+RWTexture2D<float> ObstacleOutput;
+RWTexture2D<float2> PropagatedOutput;
+RWTexture2D<float4> LocalWaterOutput;
+
+float Smooth01(float X)
+{
+    X = saturate(X);
+    return X * X * (3 - 2 * X);
+}
+
+// local_sim_cs_004 scrolls the prior grid. Uncovered texels start at zero.
+// deform_003 supplies the bow/stern disturbance lobes, deform_005 the obstacle.
+[numthreads(16, 16, 1)]
+void MoveAndMaskCS(uint3 Id : SV_DispatchThreadID)
+{
+    int2 Pixel = int2(Id.xy);
+    int2 OldPixel = Pixel + OriginDelta;
+    float2 State = 0;
+    if (all(OldPixel >= 0) && all(OldPixel < int(Resolution)))
+        State = PreviousState.Load(int3(OldPixel, 0)).xy;
+
+    float2 FromShip = (float2(Pixel) + .5 - .5 * Resolution) * CellSize - ShipOffset;
+    float2 Right = float2(-Heading.y, Heading.x);
+    float2 Local = float2(dot(FromShip, Heading), dot(FromShip, Right));
+    float Radial = length(Local / HalfExtent);
+    // The native box covers [-1,1] along both projected axes.
+    bool InBox = all(abs(Local) <= HalfExtent);
+    float Obstacle = InBox ? Smooth01((Radial - .78) / .22) : 1.0;
+    float2 Ends = float2(Local.x - .7 * HalfExtent.x, Local.x + .7 * HalfExtent.x);
+    float2 Distance = sqrt(Ends * Ends + Local.y * Local.y);
+    float2 T = saturate((Distance / HalfExtent.x - .05) / .15);
+    float2 Pulse = 1 - T * T * (3 - 2 * T);
+    float Disturbance = dot(Pulse, float2(.09, .04)) * clamp(ShipDisturbance, -2.0, 2.0);
+    // deform.fxo RSTD0 disables blending and masks writes to R only.
+    if (InBox && Disturbance >= .01)
+        State.x = Disturbance;
+    MovedOutput[Pixel] = State;
+    ObstacleOutput[Pixel] = Obstacle;
+}
+
+// local_sim_cs_002, physical state is height and its time derivative.
+[numthreads(16, 16, 1)]
+void PropagateCS(uint3 Id : SV_DispatchThreadID)
+{
+    int2 P = int2(Id.xy);
+    int MaxIndex = int(Resolution) - 1;
+    float2 State = MovedState.Load(int3(P, 0));
+    float Left = MovedState.Load(int3(max(P.x-1,0),P.y,0)).x;
+    float Right = MovedState.Load(int3(min(P.x+1,MaxIndex),P.y,0)).x;
+    float Up = MovedState.Load(int3(P.x,max(P.y-1,0),0)).x;
+    float Down = MovedState.Load(int3(P.x,min(P.y+1,MaxIndex),0)).x;
+    float Laplacian = Left + Right + Up + Down - 4.0 * State.x;
+    // (sqrt(1.56131 * (3.5 * dx)^2) / dx)^2, as in the source pass.
+    float SpeedSquaredOverCellSquared = 1.561310 * 3.5 * 3.5;
+    float Dt = min(DeltaSeconds, .037);
+    float Velocity = State.y + Dt * Laplacian * SpeedSquaredOverCellSquared;
+    Velocity *= 1 - min(1.0, Laplacian * .05);
+    float2 UV = (float2(P) + .5) / Resolution;
+    float Border = 1 - .1 * saturate((max(abs(UV.x-.5),abs(UV.y-.5)) - .45) * 20.0);
+    Velocity *= Border;
+    float Obstacle = saturate(ObstacleInput.Load(int3(P,0)));
+    float Height = Border * (Obstacle * State.x + Dt * Velocity);
+    if (max(max(abs(Left),abs(Right)), max(max(abs(Up),abs(Down)),abs(Height))) > .1)
+        Velocity *= .1;
+    PropagatedOutput[P] = float2(Height, Velocity);
+}
+
+// local_sim_cs_003. The source stores negative central differences.
+[numthreads(16, 16, 1)]
+void GradientCS(uint3 Id : SV_DispatchThreadID)
+{
+    int2 P = int2(Id.xy);
+    int MaxIndex = int(Resolution) - 1;
+    float Left = PropagatedState.Load(int3(max(P.x-1,0),P.y,0)).x;
+    float Right = PropagatedState.Load(int3(min(P.x+1,MaxIndex),P.y,0)).x;
+    float Up = PropagatedState.Load(int3(P.x,max(P.y-1,0),0)).x;
+    float Down = PropagatedState.Load(int3(P.x,min(P.y+1,MaxIndex),0)).x;
+    float2 State = PropagatedState.Load(int3(P,0));
+    LocalWaterOutput[P] = float4(State, float2(Left-Right,Up-Down) / CellSize);
+}

@@ -1,0 +1,133 @@
+#include "ShipSystems.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "EngineUtils.h"
+#include "Components/SceneComponent.h"
+
+void ANavalTrialHUD::DrawHUD()
+{
+    Super::DrawHUD();
+    ANavalPlayerController* Controller = Cast<ANavalPlayerController>(PlayerOwner);
+    ANavalShip* Ship = Controller ? Cast<ANavalShip>(Controller->GetPawn()) : nullptr;
+    if (!Ship || !Ship->Definition || !Canvas) return;
+    const float Width = Canvas->SizeX;
+    const float Height = Canvas->SizeY;
+    const float Scale = FMath::Clamp(Height / 900.f, .65f, 1.8f);
+    const FLinearColor White(.86f, .92f, .94f, 1.f);
+    const FLinearColor Cyan(.15f, .85f, .81f, 1.f);
+    const FLinearColor Red(1.f, .3f, .24f, 1.f);
+    const FLinearColor Gold(1.f, .73f, .25f, 1.f);
+    const FLinearColor Panel(.015f, .026f, .038f, .8f);
+    auto Label = [&](const FString& Text, float X, float Y, FLinearColor Color, float Size = 1.f)
+    {
+        DrawText(Text, Color, X, Y, GEngine->GetSmallFont(), Scale * Size);
+    };
+    DrawRect(Panel, 22 * Scale, 20 * Scale, 355 * Scale, 60 * Scale);
+    Label(TEXT("STEEL WAKE  /  GUNNERY TRIAL"), 35 * Scale, 28 * Scale, White, 1.2f);
+    Label(TEXT("ARCHIPELAGO    |    3 x 2 MAIN BATTERY"), 35 * Scale, 55 * Scale, Cyan, .85f);
+    Label(FString::Printf(TEXT("HITS %d     DAMAGE %.0f"), Ship->TotalHits, Ship->TotalDamage), Width - 300 * Scale, 30 * Scale, White);
+
+    const float CenterX = Width * .5f;
+    const float CenterY = Height * .5f;
+    FLinearColor ReticleColor = Ship->FireControl->bValidSolution ? White : Red;
+    DrawLine(CenterX - 80 * Scale, CenterY, CenterX - 12 * Scale, CenterY, ReticleColor, 1.f);
+    DrawLine(CenterX + 12 * Scale, CenterY, CenterX + 80 * Scale, CenterY, ReticleColor, 1.f);
+    DrawLine(CenterX, CenterY - 8 * Scale, CenterX, CenterY + 8 * Scale, ReticleColor, 1.f);
+    for (int Index = -4; Index <= 4; ++Index)
+        if (Index != 0) DrawLine(CenterX + Index * 18 * Scale, CenterY - 3 * Scale, CenterX + Index * 18 * Scale, CenterY + 3 * Scale, ReticleColor);
+    const float Range = FVector::Dist2D(Ship->GetActorLocation(), Ship->FireControl->AimPoint)
+        / (Ship->Definition->WorldCentimetersPerMeter * 1000.f);
+    Label(Ship->FireControl->bValidSolution ? FString::Printf(TEXT("%.2f km    %.1f s"), Range, Ship->FireControl->FlightTime)
+        : FString::Printf(TEXT("%.2f km    NO SOLUTION"), Range), CenterX - 65 * Scale, CenterY + 20 * Scale, White);
+    if (Controller->bBinocular)
+        Label(FString::Printf(TEXT("x%.1f   WHEEL ZOOM"), Controller->GetScopeMagnification()), CenterX + 100 * Scale, CenterY + 20 * Scale, Cyan, .8f);
+    if (Controller->bFreeLook) Label(TEXT("FREE LOOK / AIM HELD"), CenterX - 80 * Scale, CenterY + 42 * Scale, Gold, .9f);
+    for (int Index = 0; Index < Ship->FireControl->Guns.Num(); ++Index)
+    {
+        const FNavalGunState& Gun = Ship->FireControl->Guns[Index];
+        FVector2D Screen;
+        // Small brackets show the first collision of the CURRENT bore trajectory,
+        // not a straight-line extension of the barrel or an ideal target solution.
+        if (Gun.bHasPredictedImpact && Controller->ProjectWorldLocationToScreen(Gun.PredictedImpact, Screen))
+        {
+            const FLinearColor Color = !Gun.bCanBear ? Red : Gun.bAligned && Gun.ReloadRemaining <= 0.f && !Gun.bImpactOnTerrain ? Cyan : Gold;
+            const float Radius = (5 + Index * 2) * Scale;
+            DrawLine(Screen.X - Radius, Screen.Y - Radius, Screen.X + Radius, Screen.Y - Radius, Color, 2.f);
+            DrawLine(Screen.X - Radius, Screen.Y + Radius, Screen.X + Radius, Screen.Y + Radius, Color, 2.f);
+        }
+    }
+
+    const float PanelY = Height - 205 * Scale;
+    DrawRect(Panel, 22 * Scale, PanelY, 315 * Scale, 180 * Scale);
+    Label(Ship->Definition->DisplayName, 35 * Scale, PanelY + 10 * Scale, White, 1.1f);
+    const float HealthFraction = FMath::Clamp(Ship->Damage->Health / Ship->Definition->MaxHealth, 0.f, 1.f);
+    DrawRect(FLinearColor(.13f, .2f, .22f), 35 * Scale, PanelY + 37 * Scale, 285 * Scale, 8 * Scale);
+    DrawRect(Cyan, 35 * Scale, PanelY + 37 * Scale, 285 * Scale * HealthFraction, 8 * Scale);
+    Label(FString::Printf(TEXT("%.0f / %.0f"), Ship->Damage->Health, Ship->Definition->MaxHealth), 35 * Scale, PanelY + 49 * Scale, White, .8f);
+    Label(FString::Printf(TEXT("%5.1f kn"), Ship->Motion->GetSpeedKnots()), 35 * Scale, PanelY + 77 * Scale, White, 1.65f);
+    Label(TEXT("ENGINE ORDER"), 188 * Scale, PanelY + 66 * Scale, White, .72f);
+    Label(Ship->Motion->GearName(), 188 * Scale, PanelY + 84 * Scale, Cyan, 1.1f);
+    const TCHAR* Gears[] = {TEXT("R"), TEXT("0"), TEXT("1/4"), TEXT("1/2"), TEXT("3/4"), TEXT("F")};
+    for (int Index = 0; Index < 6; ++Index)
+    {
+        const bool Active = Ship->Motion->Gear + 1 == Index;
+        DrawRect(Active ? Cyan : FLinearColor(.1f, .15f, .18f), (35 + Index * 48) * Scale, PanelY + 115 * Scale, 42 * Scale, 20 * Scale);
+        Label(Gears[Index], (43 + Index * 48) * Scale, PanelY + 116 * Scale, Active ? FLinearColor::Black : White, .8f);
+    }
+    const float RudderX = 177 * Scale;
+    DrawLine(40 * Scale, PanelY + 159 * Scale, 315 * Scale, PanelY + 159 * Scale, White);
+    const float OrderX = RudderX + Ship->Motion->GetOrderedRudder() * 130 * Scale;
+    DrawLine(OrderX - 4 * Scale, PanelY + 146 * Scale, OrderX, PanelY + 150 * Scale, Gold, 2.f);
+    DrawLine(OrderX + 4 * Scale, PanelY + 146 * Scale, OrderX, PanelY + 150 * Scale, Gold, 2.f);
+    DrawRect(Cyan, RudderX + Ship->Motion->Rudder * 130 * Scale - 3 * Scale, PanelY + 151 * Scale, 6 * Scale, 16 * Scale);
+    Label(TEXT("PORT"), 40 * Scale, PanelY + 138 * Scale, White, .7f);
+    Label(TEXT("STBD"), 280 * Scale, PanelY + 138 * Scale, White, .7f);
+
+    for (int Index = 0; Index < Ship->FireControl->Guns.Num(); ++Index)
+    {
+        const FNavalGunState& Gun = Ship->FireControl->Guns[Index];
+        const float X = CenterX + (Index - 1) * 84 * Scale - 36 * Scale;
+        const float Y = Height - 102 * Scale;
+        const FLinearColor Color = !Gun.bCanBear ? Red : Gun.ReloadRemaining > 0 || !Gun.bAligned ? Gold : Cyan;
+        DrawRect(Panel, X, Y, 72 * Scale, 52 * Scale);
+        Label(FString::Printf(TEXT("%c  x2"), 'A' + Index), X + 9 * Scale, Y + 6 * Scale, Color);
+        Label(Gun.ReloadRemaining > 0 ? FString::Printf(TEXT("%.1fs"), Gun.ReloadRemaining) : !Gun.bCanBear ? TEXT("ARC") : !Gun.bAligned ? TEXT("TURN") : Gun.bImpactOnTerrain ? TEXT("LAND") : TEXT("READY"), X + 9 * Scale, Y + 27 * Scale, Color, .8f);
+    }
+    Label(TEXT("W/S gear  A/D rudder  Q/E hold  LMB single / double salvo / hold ripple  Shift scope  Wheel zoom  X lock  RMB look  V bridge  R reset"), 25 * Scale, Height - 20 * Scale, White, .68f);
+
+    // North-up local chart, matching world geometry in metres.
+    const float MapSize = 190 * Scale;
+    const FVector2D MapOrigin(Width - MapSize - 25 * Scale, Height - MapSize - 40 * Scale);
+    DrawRect(Panel, MapOrigin.X, MapOrigin.Y, MapSize, MapSize);
+    const FVector2D MapCenter = MapOrigin + FVector2D(MapSize * .5f);
+    auto OnMap = [&](FVector Position) { return MapCenter + FVector2D(Position.Y, -Position.X) * (MapSize / 500000.f); };
+    for (int Index = 0; Index < 32; ++Index)
+    {
+        const double AngleA = Index * 2. * PI / 32.;
+        const double AngleB = (Index + 1) * 2. * PI / 32.;
+        const FVector2D A = OnMap(FVector(FMath::Cos(AngleA) * 52000., FMath::Sin(AngleA) * 52000., 0));
+        const FVector2D B = OnMap(FVector(FMath::Cos(AngleB) * 52000., FMath::Sin(AngleB) * 52000., 0));
+        DrawLine(A.X, A.Y, B.X, B.Y, FLinearColor(.43f, .5f, .31f), 3.f);
+    }
+    Label(TEXT("N"), MapCenter.X - 4 * Scale, MapOrigin.Y + 4 * Scale, White, .8f);
+    for (TActorIterator<ANavalShip> It(GetWorld()); It; ++It)
+    {
+        const FVector2D Point = OnMap(It->GetActorLocation());
+        const FVector2D Tip = OnMap(It->GetActorLocation() + It->GetActorForwardVector() * 19000.);
+        const FLinearColor Color = It->bEnemy ? Red : Cyan;
+        DrawRect(Color, Point.X - 3 * Scale, Point.Y - 3 * Scale, 6 * Scale, 6 * Scale);
+        DrawLine(Point.X, Point.Y, Tip.X, Tip.Y, Color, 2.f);
+        if (!It->bEnemy) continue;
+        FVector2D Screen;
+        if (!Controller->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 4000), Screen)) continue;
+        Label(It->Damage->bSinking ? TEXT("SINKING") : TEXT("TARGET SHIP"), Screen.X - 50 * Scale, Screen.Y - 30 * Scale, Red, .9f);
+        DrawRect(Panel, Screen.X - 55 * Scale, Screen.Y - 9 * Scale, 110 * Scale, 6 * Scale);
+        DrawRect(Red, Screen.X - 55 * Scale, Screen.Y - 9 * Scale, 110 * Scale * FMath::Clamp(It->Damage->Health / It->Definition->MaxHealth, 0.f, 1.f), 6 * Scale);
+        if (Controller->LockedTarget == *It) Label(TEXT("[ LOCKED ]"), Screen.X - 40 * Scale, Screen.Y + 5 * Scale, Gold, .8f);
+        const double SinceHit = GetWorld()->GetTimeSeconds() - It->LastHitTime;
+        if (SinceHit < 2.) Label(FString::Printf(TEXT("- %.0f"), It->LastDamage), Screen.X - 35 * Scale, Screen.Y - (60 + SinceHit * 25) * Scale, Gold, 1.4f);
+    }
+    if (GetWorld()->GetTimeSeconds() - Ship->LastHitTime < 1.5)
+        Label(FString::Printf(TEXT("HIT  +%.0f"), Ship->LastDamage), CenterX - 55 * Scale, CenterY + 65 * Scale, Gold, 1.3f);
+    if (Ship->Damage->bSinking) Label(TEXT("SHIP LOST - PRESS R TO RESET"), CenterX - 160 * Scale, Height * .25f, Red, 1.4f);
+}
