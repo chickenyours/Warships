@@ -15,8 +15,11 @@
 #include "InputCoreTypes.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/Paths.h"
 #include "TimerManager.h"
 #include "CoreGlobals.h"
+#include "UnrealClient.h"
+#include "HAL/FileManager.h"
 
 namespace
 {
@@ -89,7 +92,7 @@ namespace
 
     FString CheckScope(FNavalInputState& State, bool bScope, float Magnification)
     {
-        if (State.Controller->bBinocular != bScope) return TEXT("Shift did not toggle scope state");
+        if (State.Controller->bBinocular != bScope) return TEXT("scope toggle state disagrees with camera");
         if (bScope)
         {
             const FString MagnificationError = ExpectNear(TEXT("scope magnification"), State.Controller->GetScopeMagnification(), Magnification);
@@ -100,6 +103,8 @@ namespace
         if (!FovError.IsEmpty()) return FovError;
         if (bScope && State.Ship->CameraArm->TargetArmLength > 80.f)
             return FString::Printf(TEXT("scope spring arm did not retract: %.3f cm"), State.Ship->CameraArm->TargetArmLength);
+        if (bScope && State.Ship->CameraArm->GetRelativeLocation().Z < 5000.f)
+            return FString::Printf(TEXT("scope observer was not elevated: %.3f cm"), State.Ship->CameraArm->GetRelativeLocation().Z);
         return FString();
     }
 
@@ -110,6 +115,15 @@ namespace
             if (S.Ship->Motion->Gear != 0) return FString(TEXT("initial gear is not STOP"));
             return CheckScope(S, false, 1.f);
         }, .25);
+        Add(State, TEXT("dispersion envelope expands with range"), [](FNavalInputState&) {}, [](FNavalInputState& S)
+        {
+            const UShipDefinition& Definition = *S.Ship->Definition;
+            const double Units = Definition.WorldCentimetersPerMeter;
+            const FVector2D Near = UShipFireControlComponent::DispersionRadiiCm(Definition, 1000. * Units);
+            const FVector2D Far = UShipFireControlComponent::DispersionRadiiCm(Definition, Definition.MaxRangeMeters * Units);
+            return Far.X > Near.X && Far.Y > Near.Y && Near.X > 0. && Near.Y > 0.
+                ? FString() : FString(TEXT("shell landing envelope did not grow in both axes"));
+        });
 
         auto Gear = [&State](const FKey& Key, int Expected)
         {
@@ -166,7 +180,7 @@ namespace
             if (S.Ship->FireControl->bAimEnabled) return FString(TEXT("RMB release left aiming active"));
             return ExpectNear(TEXT("held aim point"), FVector::Distance(S.HeldPoint, S.Ship->FireControl->AimPoint), 0., 1.);
         }, .2);
-        Add(State, TEXT("Shift hold enables scope and gun aim"), [](FNavalInputState& S)
+        Add(State, TEXT("Shift tap enters elevated scope and gun aim"), [](FNavalInputState& S)
         {
             Send(S, EKeys::LeftShift, IE_Pressed, 1.f);
         }, [](FNavalInputState& S)
@@ -174,6 +188,23 @@ namespace
             if (!S.Ship->FireControl->bAimEnabled) return FString(TEXT("Shift did not enable aiming"));
             return CheckScope(S, true, 3.5f);
         }, 1.15);
+        Add(State, TEXT("Shift release leaves scope and aim latched"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::LeftShift, IE_Released, 0.f);
+        }, [](FNavalInputState& S)
+        {
+            if (!S.Ship->FireControl->bAimEnabled) return FString(TEXT("Shift release stopped latched aim"));
+            return CheckScope(S, true, 3.5f);
+        }, .2);
+        if (FParse::Param(FCommandLine::Get(), TEXT("NavalSightCapture")))
+            Add(State, TEXT("capture elevated horizontal sight"), [](FNavalInputState&)
+            {
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("NavalScopeSight.png"), false, false);
+            }, [](FNavalInputState&)
+            {
+                return IFileManager::Get().FileSize(*(FPaths::ProjectSavedDir() / TEXT("NavalScopeSight.png"))) > 0
+                    ? FString() : FString(TEXT("scope sight screenshot was not written"));
+            }, .7);
         auto Wheel = [&State](float Delta, float Zoom)
         {
             Add(State, FString::Printf(TEXT("MouseWheelAxis %.0f -> %.1fx actual FOV"), Delta, Zoom),
@@ -183,14 +214,22 @@ namespace
         Wheel(-1.f, 2.f); Wheel(-1.f, 2.f);
         Wheel(1.f, 3.5f); Wheel(1.f, 6.f); Wheel(1.f, 12.f); Wheel(1.f, 12.f);
         Wheel(-1.f, 6.f); Wheel(-1.f, 3.5f);
-        Add(State, TEXT("Shift release returns to navigation"), [](FNavalInputState& S)
+        Add(State, TEXT("second Shift tap returns to navigation"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::LeftShift, IE_Pressed, 1.f);
+        }, [](FNavalInputState& S)
+        {
+            if (S.Ship->FireControl->bAimEnabled) return FString(TEXT("second Shift press left aiming active"));
+            return CheckScope(S, false, 1.f);
+        }, 1.);
+        Add(State, TEXT("second Shift release remains in navigation"), [](FNavalInputState& S)
         {
             Send(S, EKeys::LeftShift, IE_Released, 0.f);
         }, [](FNavalInputState& S)
         {
-            if (S.Ship->FireControl->bAimEnabled) return FString(TEXT("Shift release left aiming active"));
+            if (S.Ship->FireControl->bAimEnabled) return FString(TEXT("second Shift release restarted aim"));
             return CheckScope(S, false, 1.f);
-        }, 1.);
+        });
         Add(State, TEXT("B toggles optional scope"), [](FNavalInputState& S) { Tap(S, EKeys::B); },
             [](FNavalInputState& S) { return CheckScope(S, true, 3.5f); }, 1.);
         Add(State, TEXT("B closes optional scope"), [](FNavalInputState& S) { Tap(S, EKeys::B); },
@@ -300,6 +339,19 @@ namespace
                 S.Ship->FireControl->CancelPendingFire();
                 return Error;
             }, 2.5);
+        if (FParse::Param(FCommandLine::Get(), TEXT("NavalSightCapture")))
+            Add(State, TEXT("capture numbered reload circles"), [](FNavalInputState& S)
+            {
+                S.Controller->bTacticalAimSet = true;
+                S.Controller->TacticalAimPoint = S.Target->GetActorLocation();
+                for (FNavalGunState& Gun : S.Ship->FireControl->Guns)
+                    Gun.ReloadRemaining = S.Ship->Definition->ReloadSeconds * .5f;
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("NavalTacticalSight.png"), false, false);
+            }, [](FNavalInputState&)
+            {
+                return IFileManager::Get().FileSize(*(FPaths::ProjectSavedDir() / TEXT("NavalTacticalSight.png"))) > 0
+                    ? FString() : FString(TEXT("tactical sight screenshot was not written"));
+            }, .7);
         Add(State, TEXT("M restores sight mode"), [](FNavalInputState& S) { Tap(S, EKeys::M); },
             [](FNavalInputState& S)
             {

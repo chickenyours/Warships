@@ -58,6 +58,13 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float ReloadSeconds = 26.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float TurretDegreesPerSecond = 5.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float MaxRangeMeters = 12000.f;
+    // Radius of the shell landing ellipse. Both axes grow with target range.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Gunnery|Dispersion", meta=(ClampMin="0"))
+    float MinimumDispersionMeters = 6.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Gunnery|Dispersion", meta=(ClampMin="0"))
+    float LateralDispersionAtMaxRangeMeters = 65.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Gunnery|Dispersion", meta=(ClampMin="0"))
+    float LongitudinalDispersionAtMaxRangeMeters = 90.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float ShellDamage = 3000.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float MaxHealth = 30000.f;
 };
@@ -151,6 +158,8 @@ public:
     void BuildMounts();
     FVector Muzzle(int Mount, int Barrel) const;
     static bool SolveTrajectory(const FVector& DeltaCm, const UShipDefinition& Definition, FVector& Velocity, float& FlightSeconds);
+    // X is cross-range radius, Y is along-range radius, in UE centimetres.
+    static FVector2D DispersionRadiiCm(const UShipDefinition& Definition, double RangeCm);
     static void Integrate(FVector& Position, FVector& Velocity, float Dt, float Drag, float WorldUnitsPerMeter = 100.f);
     bool PredictImpact(const FVector& Start, const FVector& InitialVelocity, FVector& Impact, float& Seconds, bool& bTerrain) const;
     UPROPERTY(BlueprintReadOnly) FVector AimPoint = FVector::ZeroVector;
@@ -171,6 +180,7 @@ private:
     int NextMount = 0;
     TArray<uint8> PendingSalvoMounts;
     FVector PendingAimPoint = FVector::ZeroVector;
+    FRandomStream DispersionRandom = FRandomStream(1729);
 };
 
 UCLASS()
@@ -269,7 +279,7 @@ private:
     void GunAimStart();
     void GunAimEnd();
     void ScopeAimStart();
-    void ScopeAimEnd();
+    void UpdateScopeMode();
     void FreeLookStart();
     void FreeLookEnd();
     void ToggleBridge();
@@ -289,7 +299,7 @@ private:
     FVector TacticalPan = FVector::ZeroVector;
     bool bPitchModifier = false;
     bool bGunAimRMB = false;
-    bool bShiftAimHeld = false;
+    bool bScopeAimLatched = false;
     bool bBinocularLatched = false;
     float HeldAimYaw = 0.f;
     float HeldAimPitch = -40.f;

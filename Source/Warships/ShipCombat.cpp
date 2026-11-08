@@ -77,6 +77,17 @@ bool UShipFireControlComponent::SolveTrajectory(const FVector& DeltaCm, const US
     return true;
 }
 
+FVector2D UShipFireControlComponent::DispersionRadiiCm(const UShipDefinition& Definition, double RangeCm)
+{
+    const double MaxRangeCm = FMath::Max(1., double(Definition.MaxRangeMeters) * Definition.WorldCentimetersPerMeter);
+    const double Fraction = FMath::Clamp(RangeCm / MaxRangeCm, 0., 1.);
+    const double Units = FMath::Max(1.f, Definition.WorldCentimetersPerMeter);
+    const double Minimum = FMath::Max(0.f, Definition.MinimumDispersionMeters);
+    return FVector2D(
+        FMath::Lerp(Minimum, FMath::Max(Minimum, double(Definition.LateralDispersionAtMaxRangeMeters)), Fraction) * Units,
+        FMath::Lerp(Minimum, FMath::Max(Minimum, double(Definition.LongitudinalDispersionAtMaxRangeMeters)), Fraction) * Units);
+}
+
 void UShipFireControlComponent::BuildMounts()
 {
     ANavalShip* Ship = CastChecked<ANavalShip>(GetOwner());
@@ -388,12 +399,25 @@ int UShipFireControlComponent::FireSalvo(int MaxMounts, TArray<uint8>* PendingMo
             Parameters.Owner = Ship;
             Parameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
             ANavalProjectile* Shell = GetWorld()->SpawnActor<ANavalProjectile>(Position, FRotator::ZeroRotator, Parameters);
-            // A small angular spread remains visible at range. Locked target narrows it.
-            ANavalPlayerController* Controller = Cast<ANavalPlayerController>(Ship->GetController());
             if (!Shell) continue;
-            const float Spread = Controller && IsValid(Controller->LockedTarget) ? .0006f : .0012f;
-            const FVector Direction = FMath::VRandCone(Gun.PitchPivot->GetForwardVector(), Spread);
-            Shell->Launch(Ship, Direction * Ship->Definition->MuzzleSpeedMeters * Ship->Definition->WorldCentimetersPerMeter);
+            const FVector Forward = (AimPoint - Position).GetSafeNormal2D();
+            const FVector Right(-Forward.Y, Forward.X, 0.);
+            const FVector2D Radii = DispersionRadiiCm(*Ship->Definition, FVector::Dist2D(Position, AimPoint));
+            const double Angle = 2. * PI * DispersionRandom.FRand();
+            const double Radius = FMath::Sqrt(DispersionRandom.FRand());
+            FVector ScatteredAim = AimPoint + Right * (Radii.X * Radius * FMath::Cos(Angle))
+                + Forward * (Radii.Y * Radius * FMath::Sin(Angle));
+            // A target on the range boundary has a clipped, rather than an
+            // unsolvable, outer half of its landing ellipse.
+            const FVector ScatteredOffset = ScatteredAim - Position;
+            const double MaxRange = double(Ship->Definition->MaxRangeMeters) * Ship->Definition->WorldCentimetersPerMeter - 100.;
+            if (ScatteredOffset.Size2D() > MaxRange)
+                ScatteredAim = Position + ScatteredOffset * (MaxRange / ScatteredOffset.Size2D());
+            FVector ShotVelocity;
+            float ShotFlight = 0.f;
+            if (!SolveTrajectory(ScatteredAim - Position, *Ship->Definition, ShotVelocity, ShotFlight))
+                ShotVelocity = Gun.LaunchVelocity;
+            Shell->Launch(Ship, ShotVelocity);
             ASeaFeedback::Emit(GetWorld(), Position, TEXT("Muzzle"), Barrel == 0 ? 1.f : .65f);
         }
     }

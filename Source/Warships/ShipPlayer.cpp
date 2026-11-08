@@ -129,8 +129,7 @@ void ANavalPlayerController::SetupInputComponent()
     InputComponent->BindAction(TEXT("Binocular"), IE_Pressed, this, &ANavalPlayerController::ToggleBinocular);
     InputComponent->BindAction(TEXT("GunAimHold"), IE_Pressed, this, &ANavalPlayerController::GunAimStart);
     InputComponent->BindAction(TEXT("GunAimHold"), IE_Released, this, &ANavalPlayerController::GunAimEnd);
-    InputComponent->BindAction(TEXT("ScopeAimHold"), IE_Pressed, this, &ANavalPlayerController::ScopeAimStart);
-    InputComponent->BindAction(TEXT("ScopeAimHold"), IE_Released, this, &ANavalPlayerController::ScopeAimEnd);
+    InputComponent->BindAction(TEXT("ScopeAimToggle"), IE_Pressed, this, &ANavalPlayerController::ScopeAimStart);
     InputComponent->BindAction(TEXT("Bridge"), IE_Pressed, this, &ANavalPlayerController::ToggleBridge);
     InputComponent->BindAction(TEXT("Target"), IE_Pressed, this, &ANavalPlayerController::SelectTarget);
     InputComponent->BindAction(TEXT("Reset"), IE_Pressed, this, &ANavalPlayerController::ResetTrial);
@@ -189,7 +188,8 @@ void ANavalPlayerController::MouseY(float Value)
     const ANavalShip* Ship = Cast<ANavalShip>(GetPawn());
     const float Fov = Ship ? Ship->Camera->FieldOfView : 75.f;
     const float OpticalScale = FMath::Tan(FMath::DegreesToRadians(Fov * .5f)) / FMath::Tan(FMath::DegreesToRadians(37.5f));
-    ViewPitch = FMath::Clamp(ViewPitch + Value * .09999f * OpticalScale, -78.f, 8.f);
+    ViewPitch = FMath::Clamp(ViewPitch + Value * .09999f * OpticalScale,
+        bBinocular ? -35.f : -78.f, bBinocular ? -.2f : 8.f);
 }
 
 void ANavalPlayerController::Zoom(float Value)
@@ -217,7 +217,14 @@ void ANavalPlayerController::FireStart()
     }
 }
 void ANavalPlayerController::FireEnd() { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bFiring = false; }
-void ANavalPlayerController::ToggleBridge() { if (bTacticalMode) return; bBridge = !bBridge; bBinocular = false; ViewPitch = bBridge ? -2.f : -40.f; }
+void ANavalPlayerController::ToggleBridge()
+{
+    if (bTacticalMode) return;
+    bBridge = !bBridge;
+    bScopeAimLatched = bBinocularLatched = bBinocular = false;
+    ViewPitch = bBridge ? -2.f : -40.f;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = bGunAimRMB;
+}
 void ANavalPlayerController::FreeLookStart()
 {
     if (bTacticalMode) return;
@@ -254,15 +261,7 @@ void ANavalPlayerController::ToggleBinocular()
 {
     if (bTacticalMode) return;
     bBinocularLatched = !bBinocularLatched;
-    bBinocular = bBinocularLatched || bShiftAimHeld;
-    bBridge = false;
-    if (bBinocular)
-    {
-        SavedPitch = ViewPitch;
-        if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
-            ViewPitch = (Ship->FireControl->AimPoint - Ship->GetActorLocation() - FVector(0, 0, 2400)).Rotation().Pitch;
-    }
-    else ViewPitch = SavedPitch;
+    UpdateScopeMode();
 }
 
 void ANavalPlayerController::SelectTarget()
@@ -295,8 +294,10 @@ void ANavalPlayerController::PlayerTick(float Dt)
     if (bTacticalMode) { UpdateTacticalCamera(Dt, *Ship); return; }
     Ship->CameraArm->TargetArmLength = FMath::FInterpTo(Ship->CameraArm->TargetArmLength,
         bBinocular || bBridge ? 0.f : CameraDistance, Dt, 8.f);
-    Ship->CameraArm->SetRelativeLocation(bBridge ? FVector(2500, 0, 3400)
-        : FVector(0, 0, bBinocular ? 2400 : 2000));
+    const FVector CameraAnchor = bBridge ? FVector(2500, 0, 3400)
+        : FVector(0, 0, bBinocular ? 5200 : 2000);
+    Ship->CameraArm->SetRelativeLocation(FMath::VInterpTo(
+        Ship->CameraArm->GetRelativeLocation(), CameraAnchor, Dt, 8.f));
     if (AimRestoreFrames > 0)
     {
         const FVector ArmOrigin = Ship->CameraArm->GetComponentLocation();
@@ -372,7 +373,7 @@ void ANavalPlayerController::PlayerTick(float Dt)
         HeldTrackingDistance = TrackingDistance;
         return;
     }
-    if (!bGunAimRMB && !bShiftAimHeld) return;
+    if (!bGunAimRMB && !bScopeAimLatched) return;
     const FVector Origin = Ship->Camera->GetComponentLocation();
     const FVector CameraDirection = Ship->Camera->GetForwardVector();
     const double MaxRange = Ship->Definition->MaxRangeMeters * Ship->Definition->WorldCentimetersPerMeter;

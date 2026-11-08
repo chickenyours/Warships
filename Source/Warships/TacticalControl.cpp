@@ -8,9 +8,10 @@
 
 void ANavalPlayerController::ApplyControlMode()
 {
+    if (bBinocular) ViewPitch = SavedPitch;
     bShowMouseCursor = bTacticalMode;
     bGunAimRMB = false;
-    bShiftAimHeld = false;
+    bScopeAimLatched = false;
     bBinocularLatched = false;
     bBinocular = false;
     if (bTacticalMode)
@@ -99,29 +100,28 @@ void ANavalPlayerController::GunAimEnd()
 {
     if (bTacticalMode) return;
     bGunAimRMB = false;
-    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = bShiftAimHeld;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = bScopeAimLatched;
+}
+void ANavalPlayerController::UpdateScopeMode()
+{
+    const bool bWasScope = bBinocular;
+    bBinocular = bScopeAimLatched || bBinocularLatched;
+    if (!bWasScope && bBinocular)
+    {
+        SavedPitch = ViewPitch;
+        ViewPitch = -2.5f;
+        bBridge = false;
+        AimRestoreFrames = 0;
+    }
+    else if (bWasScope && !bBinocular) ViewPitch = SavedPitch;
 }
 void ANavalPlayerController::ScopeAimStart()
 {
     if (bTacticalMode) return;
-    bShiftAimHeld = true;
-    if (!bBinocular)
-    {
-        SavedPitch = ViewPitch;
-        if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
-            ViewPitch = (Ship->FireControl->AimPoint - Ship->GetActorLocation() - FVector(0, 0, 2400)).Rotation().Pitch;
-    }
-    bBinocular = true;
-    bBridge = false;
-    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = true;
-}
-void ANavalPlayerController::ScopeAimEnd()
-{
-    if (bTacticalMode) return;
-    bShiftAimHeld = false;
-    bBinocular = bBinocularLatched;
-    if (!bBinocular) ViewPitch = SavedPitch;
-    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = bGunAimRMB;
+    bScopeAimLatched = !bScopeAimLatched;
+    UpdateScopeMode();
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
+        Ship->FireControl->bAimEnabled = bGunAimRMB || bScopeAimLatched;
 }
 
 bool ANavalPlayerController::CursorWorldPoint(FVector& Point, ANavalShip*& HitShip) const

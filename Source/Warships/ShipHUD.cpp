@@ -24,6 +24,18 @@ void ANavalTrialHUD::DrawHUD()
     {
         DrawText(Text, Color, X, Y, GEngine->GetSmallFont(), Scale * Size);
     };
+    auto Ring = [&](float X, float Y, float Radius, FLinearColor Color, float Thickness, float Fraction = 1.f)
+    {
+        constexpr int32 Segments = 32;
+        const int32 Visible = FMath::Clamp(FMath::CeilToInt(Fraction * Segments), 0, Segments);
+        for (int32 Segment = 0; Segment < Visible; ++Segment)
+        {
+            const float A = -HALF_PI + 2.f * PI * Segment / Segments;
+            const float B = -HALF_PI + 2.f * PI * FMath::Min(Fraction * Segments, float(Segment + 1)) / Segments;
+            DrawLine(X + Radius * FMath::Cos(A), Y + Radius * FMath::Sin(A),
+                X + Radius * FMath::Cos(B), Y + Radius * FMath::Sin(B), Color, Thickness);
+        }
+    };
     DrawRect(Panel, 22 * Scale, 20 * Scale, 355 * Scale, 60 * Scale);
     Label(TEXT("STEEL WAKE  /  GUNNERY TRIAL"), 35 * Scale, 28 * Scale, White, 1.2f);
     Label(TEXT("ARCHIPELAGO    |    3 x 2 MAIN BATTERY"), 35 * Scale, 55 * Scale, Cyan, .85f);
@@ -34,11 +46,17 @@ void ANavalTrialHUD::DrawHUD()
     FLinearColor ReticleColor = Ship->FireControl->bValidSolution ? White : Red;
     if (!Controller->bTacticalMode)
     {
-        DrawLine(CenterX - 80 * Scale, CenterY, CenterX - 12 * Scale, CenterY, ReticleColor, 1.f);
-        DrawLine(CenterX + 12 * Scale, CenterY, CenterX + 80 * Scale, CenterY, ReticleColor, 1.f);
-        DrawLine(CenterX, CenterY - 8 * Scale, CenterX, CenterY + 8 * Scale, ReticleColor, 1.f);
-        for (int Index = -4; Index <= 4; ++Index)
-            if (Index != 0) DrawLine(CenterX + Index * 18 * Scale, CenterY - 3 * Scale, CenterX + Index * 18 * Scale, CenterY + 3 * Scale, ReticleColor);
+        const int32 Ticks = Controller->bBinocular ? 10 : 4;
+        const float Spacing = Controller->bBinocular ? 23.f : 18.f;
+        DrawLine(CenterX - (Ticks + .5f) * Spacing * Scale, CenterY,
+            CenterX + (Ticks + .5f) * Spacing * Scale, CenterY, ReticleColor, 1.f);
+        for (int32 Index = -Ticks; Index <= Ticks; ++Index)
+        {
+            const float X = CenterX + Index * Spacing * Scale;
+            const float Tick = Index == 0 ? 11.f : Index % 2 == 0 ? 7.f : 4.f;
+            DrawLine(X, CenterY - Tick * Scale, X, CenterY + Tick * Scale, ReticleColor, Index == 0 ? 2.f : 1.f);
+        }
+        Ring(CenterX, CenterY, 5.f * Scale, ReticleColor, 1.5f);
     }
     const float Range = FVector::Dist2D(Ship->GetActorLocation(), Ship->FireControl->AimPoint)
         / (Ship->Definition->WorldCentimetersPerMeter * 1000.f);
@@ -82,6 +100,29 @@ void ANavalTrialHUD::DrawHUD()
             DrawLine(Screen.X, Screen.Y - 14 * Scale, Screen.X, Screen.Y - 4 * Scale, ReticleColor, 2.f);
             DrawLine(Screen.X, Screen.Y + 4 * Scale, Screen.X, Screen.Y + 14 * Scale, ReticleColor, 2.f);
             Label(TEXT("GUN AIM"), Screen.X + 16 * Scale, Screen.Y + 7 * Scale, ReticleColor, .8f);
+            // The outline is the fire-control landing envelope at this range.
+            const FVector Forward = (Controller->TacticalAimPoint - Ship->GetActorLocation()).GetSafeNormal2D();
+            const FVector Right(-Forward.Y, Forward.X, 0.);
+            const FVector2D Radii = UShipFireControlComponent::DispersionRadiiCm(*Ship->Definition,
+                FVector::Dist2D(Controller->TacticalAimPoint, Ship->GetActorLocation()));
+            FVector2D Previous = FVector2D::ZeroVector;
+            bool bPrevious = false;
+            for (int32 Segment = 0; Segment <= 32; ++Segment)
+            {
+                const double Angle = Segment * 2. * PI / 32.;
+                const FVector WorldPoint = Controller->TacticalAimPoint
+                    + Right * (Radii.X * FMath::Cos(Angle)) + Forward * (Radii.Y * FMath::Sin(Angle));
+                FVector2D Current;
+                const bool bCurrent = Controller->ProjectWorldLocationToScreen(WorldPoint, Current);
+                if (bCurrent && bPrevious)
+                {
+                    FLinearColor Envelope = ReticleColor;
+                    Envelope.A = .28f;
+                    DrawLine(Previous.X, Previous.Y, Current.X, Current.Y, Envelope, 1.f);
+                }
+                Previous = Current;
+                bPrevious = bCurrent;
+            }
         }
     }
     if (Controller->bBinocular)
@@ -91,12 +132,13 @@ void ANavalTrialHUD::DrawHUD()
     // directions without repeating the costly CPU spectral query per segment.
     const double GuideSeaZ = Controller->bTacticalMode
         ? ASeaEnvironment::WaterHeight(Ship->GetActorLocation(), GetWorld()->GetTimeSeconds()) + 80. : 0.;
+    TArray<FVector2D, TInlineAllocator<4>> ImpactLabelPositions;
     for (int Index = 0; Index < Ship->FireControl->Guns.Num(); ++Index)
     {
         const FNavalGunState& Gun = Ship->FireControl->Guns[Index];
         FVector2D Screen;
         // Show the CURRENT gun direction on the water near the hull. It is a
-        // heading aid, while the brackets below show the simulated impact.
+        // heading aid, while the numbered circles show the simulated impact.
         if (Controller->bTacticalMode && Gun.PitchPivot)
         {
             const FVector Muzzle = Ship->FireControl->Muzzle(Index, 0);
@@ -122,14 +164,40 @@ void ANavalTrialHUD::DrawHUD()
                 }
             }
         }
-        // Small brackets show the first collision of the CURRENT bore trajectory,
-        // not a straight-line extension of the barrel or an ideal target solution.
-        if (Gun.bHasPredictedImpact && Controller->ProjectWorldLocationToScreen(Gun.DisplayedImpact, Screen))
+        // Tactical markers identify each mount's current predicted impact.
+        // The fixed sight-mode scale above remains at screen centre as the hull heaves.
+        if (Controller->bTacticalMode && Gun.bHasPredictedImpact
+            && Controller->ProjectWorldLocationToScreen(Gun.DisplayedImpact, Screen))
         {
             const FLinearColor Color = !Gun.bCanBear ? Red : Gun.bAligned && Gun.ReloadRemaining <= 0.f ? Cyan : Gold;
-            const float Radius = (5 + Index * 2) * Scale;
-            DrawLine(Screen.X - Radius, Screen.Y - Radius, Screen.X + Radius, Screen.Y - Radius, Color, 2.f);
-            DrawLine(Screen.X - Radius, Screen.Y + Radius, Screen.X + Radius, Screen.Y + Radius, Color, 2.f);
+            const float Progress = 1.f - FMath::Clamp(Gun.ReloadRemaining / FMath::Max(0.01f, Ship->Definition->ReloadSeconds), 0.f, 1.f);
+            FVector2D Marker = Screen;
+            FVector2D AimScreen;
+            if (Controller->bTacticalAimSet
+                && Controller->ProjectWorldLocationToScreen(Controller->TacticalAimPoint, AimScreen)
+                && FVector2D::Distance(Marker, AimScreen) < 25.f * Scale)
+                Marker.Y += 34.f * Scale;
+            const float Push = Screen.X < Width * .65f ? 28.f * Scale : -28.f * Scale;
+            for (const FVector2D& PreviousMarker : ImpactLabelPositions)
+                if (FVector2D::Distance(Marker, PreviousMarker) < 27.f * Scale)
+                    Marker.X = PreviousMarker.X + Push;
+            ImpactLabelPositions.Add(Marker);
+            if (FVector2D::Distance(Marker, Screen) > 2.f * Scale)
+            {
+                FLinearColor Leader = Color;
+                Leader.A = .45f;
+                DrawLine(Screen.X, Screen.Y, Marker.X, Marker.Y, Leader, 1.f * Scale);
+            }
+            for (int32 Row = -7; Row <= 7; ++Row)
+            {
+                const float HalfWidth = FMath::Sqrt(49.f - Row * Row) * Scale;
+                DrawLine(Marker.X - HalfWidth, Marker.Y + Row * Scale,
+                    Marker.X + HalfWidth, Marker.Y + Row * Scale, Panel, 1.4f * Scale);
+            }
+            Ring(Marker.X, Marker.Y, 12.f * Scale, FLinearColor(.06f, .11f, .13f, .9f), 3.f * Scale);
+            Ring(Marker.X, Marker.Y, 12.f * Scale, Color, 3.f * Scale, Progress);
+            Label(FString::FromInt(Index + 1), Marker.X - 3.5f * Scale,
+                Marker.Y - 8.f * Scale, White, .85f);
         }
     }
 
@@ -197,7 +265,7 @@ void ANavalTrialHUD::DrawHUD()
     }
     Label(Controller->bTacticalMode
         ? TEXT("WASD/edge pan  G center ship  Q/E camera  RMB course  F/V engine  LMB aim  SPACE fire  Wheel range  Shift+Wheel angle  M sight")
-        : TEXT("W/S gear  A/D rudder  Q/E hold  Hold RMB/Shift to aim  LMB fire  B scope  Wheel zoom  X lock  V bridge  M tactical"),
+        : TEXT("W/S gear  A/D rudder  Q/E hold  RMB hold / Shift tap aim  LMB fire  B scope  Wheel zoom  X lock  V bridge  M tactical"),
         25 * Scale, Height - 20 * Scale, White, .68f);
 
     // North-up local chart, matching world geometry in metres.
