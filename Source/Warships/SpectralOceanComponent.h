@@ -90,6 +90,8 @@ private:
         FVector2f K;
         FVector2f H0;
         FVector2f Opposite;
+        float PatchLength = 1.f;
+        uint8 BandIndex = 0;
         float Omega = 0.f;
         float Choppy = 0.f;
         float Power = 0.f;

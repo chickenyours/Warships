@@ -9,4 +9,5 @@ if errorlevel 1 exit /b %errorlevel%
 call "%UE_ROOT%\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="%~dp0Warships.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -skipbuildeditor -ubtargs="-NoPCH -NoSharedPCH -NoUBA -MaxParallelActions=1" -cook -map=/Game/Maps/Archipelago -stage -pak -iostore -archive -archivedirectory="%WARSHIPS_ARCHIVE%"
 if errorlevel 1 exit /b %errorlevel%
 copy /Y "%~dp0README.zh-CN.md" "%WARSHIPS_ARCHIVE%\Windows\README.zh-CN.md" >nul
+copy /Y "%~dp0NavalGameplay.json" "%WARSHIPS_ARCHIVE%\Windows\NavalGameplay.json" >nul
 exit /b %errorlevel%

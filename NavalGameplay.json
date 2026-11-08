@@ -1,0 +1,12 @@
+{
+  "ship": {
+    "max_speed_knots": 32.0,
+    "reload_seconds": 26.0,
+    "turret_turn_degrees_per_second": 5.0
+  },
+  "dispersion": {
+    "minimum_radius_meters": 6.0,
+    "lateral_radius_at_max_range_meters": 65.0,
+    "longitudinal_radius_at_max_range_meters": 90.0
+  }
+}

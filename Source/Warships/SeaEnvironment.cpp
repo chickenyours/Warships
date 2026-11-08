@@ -108,6 +108,32 @@ void ASeaEnvironment::ApplyWaterMaterial(UMaterialInstanceDynamic* Material)
     if (!Spectrum || !Material) return;
     Spectrum->ApplyToMaterial(Material);
     APlayerController* Controller = Spectrum->GetWorld()->GetFirstPlayerController();
+    FVector CameraPosition = FVector::ZeroVector;
+    FRotator CameraRotation;
+    if (Controller) Controller->GetPlayerViewPoint(CameraPosition, CameraRotation);
+    FLinearColor Phase01(0, 0, 0, 0), Phase2(0, 0, 0, 0);
+    if (Spectrum->Profile)
+    {
+        // Preserve each FFT band's world phase in double precision, then let
+        // camera-relative shader coordinates stay small even after long travel.
+        auto Phase = [&CameraPosition, Spectrum](int32 Band)
+        {
+            const double Length = Spectrum->Profile->Bands.IsValidIndex(Band)
+                ? FMath::Max(1., double(Spectrum->Profile->Bands[Band].PatchLength)
+                    * Spectrum->Profile->SpectrumUnitCentimeters) : 1.;
+            auto UnitPhase = [Length](double Coordinate)
+            {
+                const double Wrapped = FMath::Fmod(Coordinate, Length) / Length;
+                return float(Wrapped < 0. ? Wrapped + 1. : Wrapped);
+            };
+            return FVector2f(UnitPhase(CameraPosition.X), UnitPhase(CameraPosition.Y));
+        };
+        const FVector2f Long = Phase(0), Medium = Phase(1), Short = Phase(2);
+        Phase01 = FLinearColor(Long.X, Long.Y, Medium.X, Medium.Y);
+        Phase2 = FLinearColor(Short.X, Short.Y, 0, 0);
+    }
+    Material->SetVectorParameterValue(TEXT("WavePhase01"), Phase01);
+    Material->SetVectorParameterValue(TEXT("WavePhase2"), Phase2);
     ANavalShip* Ship = Controller ? Cast<ANavalShip>(Controller->GetPawn()) : nullptr;
     if (Ship)
     {
@@ -199,7 +225,8 @@ void ASeaEnvironment::BuildOcean()
         const double Scale = 4000000.0 / FMath::Max(1.0, FMath::Max(Size.X, Size.Y));
         const FVector Center = Bounds.GetCenter();
         FarOcean->SetRelativeScale3D(FVector(Scale, Scale, 1));
-        FarOcean->SetRelativeLocation(FVector(-Center.X * Scale, -Center.Y * Scale, -2000.0 - Center.Z));
+        FarWaterOffset = FVector(-Center.X * Scale, -Center.Y * Scale, -2000.0 - Center.Z);
+        FarOcean->SetRelativeLocation(FarWaterOffset);
         FarOcean->RegisterComponent();
         AddInstanceComponent(FarOcean);
         FarWater = FarOcean;
@@ -410,6 +437,13 @@ void ASeaEnvironment::UpdateLocalWater(const ANavalShip& Ship, float DeltaSecond
     OceanMaterial->SetTextureParameterValue(TEXT("LocalWaterField"), LocalWaterFields[WriteIndex]);
     OceanMaterial->SetVectorParameterValue(TEXT("LocalWaterDomain"),
         FLinearColor(Centre.X, Centre.Y, FOceanLocalDispatch::Area * FOceanLocalDispatch::UnitCm, FOceanLocalDispatch::UnitCm));
+    FVector CameraPosition = FVector::ZeroVector;
+    FRotator CameraRotation;
+    if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+        Controller->GetPlayerViewPoint(CameraPosition, CameraRotation);
+    OceanMaterial->SetVectorParameterValue(TEXT("LocalWaterDomainRelative"),
+        FLinearColor(Centre.X - CameraPosition.X, Centre.Y - CameraPosition.Y,
+            FOceanLocalDispatch::Area * FOceanLocalDispatch::UnitCm, FOceanLocalDispatch::UnitCm));
 
     static const bool bValidate = FParse::Param(FCommandLine::Get(), TEXT("OceanLocalValidate"));
     if (bValidate && bMoving && !bLocalWaterValidated)
@@ -484,6 +518,7 @@ void ASeaEnvironment::Tick(float DeltaSeconds)
             // avoids 10 m jumps in near-field tessellation as the ship advances.
             Center.Z = 0;
             Ocean->SetWorldLocation(Center);
+            if (FarWater) FarWater->SetWorldLocation(Center + FarWaterOffset);
             if (ANavalShip* Ship = Cast<ANavalShip>(Pawn))
             {
                 UpdateLocalWater(*Ship, DeltaSeconds);

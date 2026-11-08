@@ -133,9 +133,14 @@ def load_source_probe():
 def common_nodes(mat, textures):
     position = expression(mat, unreal.MaterialExpressionWorldPosition,
                           world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS)
+    wave_position = expression(mat, unreal.MaterialExpressionWorldPosition,
+                               world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE_NO_OFFSETS)
     result = {"P": position,
+              "WaveP": wave_position,
               "View": expression(mat, unreal.MaterialExpressionCameraPositionWS),
               "Lengths": vector(mat, "PatchLengths", (30000, 6000, 700, 0)),
+              "WavePhase01": packed_parameter(mat, "WavePhase01", (0, 0, 0, 0)),
+              "WavePhase2": vector(mat, "WavePhase2", (0, 0, 0, 0)),
               "T": scalar(mat, "WaveTime", 0.0),
               "Ship": vector(mat, "ShipPosition", (0, 0, 0, 0)),
               "Forward": vector(mat, "ShipForward", (1, 0, 0, 0)),
@@ -147,24 +152,24 @@ def common_nodes(mat, textures):
 
 
 def add_displacement(mat, nodes, local_water=None):
-    inputs = {key: nodes[key] for key in ("P", "Lengths", "Disp0", "Disp1", "Disp2")}
+    inputs = {key: nodes[key] for key in ("WaveP", "Lengths", "WavePhase01", "WavePhase2", "Disp0", "Disp1", "Disp2")}
     code = """
 float3 L = max(Lengths.xyz, float3(1,1,1));
 // Runtime cell i represents x=i*L/256. Texture filtering samples its centre
 // at (i+.5)/256; omitting this offset shifts the sea relative to CPU queries.
 float2 TexelCenter = float2(.5/256.0,.5/256.0);
-float3 D = Texture2DSampleLevel(Disp0, Disp0Sampler, P.xy/L.x+TexelCenter, 0).xyz;
-D += Texture2DSampleLevel(Disp1, Disp1Sampler, P.xy/L.y+TexelCenter, 0).xyz;
-D += Texture2DSampleLevel(Disp2, Disp2Sampler, P.xy/L.z+TexelCenter, 0).xyz;
+float3 D = Texture2DSampleLevel(Disp0, Disp0Sampler, WaveP.xy/L.x+WavePhase01.xy+TexelCenter, 0).xyz;
+D += Texture2DSampleLevel(Disp1, Disp1Sampler, WaveP.xy/L.y+WavePhase01.zw+TexelCenter, 0).xyz;
+D += Texture2DSampleLevel(Disp2, Disp2Sampler, WaveP.xy/L.z+WavePhase2.xy+TexelCenter, 0).xyz;
 return D*100.0;
 """
     if local_water is not None:
         inputs.update(local_water)
         code = code.replace("return D*100.0;", """
-float2 LocalUV = (P.xy-LocalDomain.xy)/LocalDomain.z+.5;
+float2 LocalUV = (WaveP.xy-LocalDomainRelative.xy)/LocalDomainRelative.z+.5;
 float H = all(LocalUV>=0.0) && all(LocalUV<=1.0)
     ? Texture2DSampleLevel(LocalField, LocalFieldSampler, LocalUV, 0).r : 0.0;
-return D*100.0+float3(0,0,min(H,.3)*LocalDomain.w);
+return D*100.0+float3(0,0,min(H,.3)*LocalDomainRelative.w);
 """)
     offset = custom(mat, code, inputs, FLOAT3)
     offset.set_editor_property("desc", "Runtime 3-cascade inverse FFT displacement, metres to centimetres")
@@ -172,14 +177,14 @@ return D*100.0+float3(0,0,min(H,.3)*LocalDomain.w);
 
 
 def add_gradients(mat, nodes):
-    inputs = {key: nodes[key] for key in ("P", "View", "Lengths", "Grad0", "Grad1", "Grad2")}
+    inputs = {key: nodes[key] for key in ("P", "WaveP", "View", "Lengths", "WavePhase01", "WavePhase2", "Grad0", "Grad1", "Grad2")}
     result = custom(mat, """
 float3 L = max(Lengths.xyz, float3(1,1,1));
-float2 DX = ddx(P.xy), DY = ddy(P.xy);
+float2 DX = ddx(WaveP.xy), DY = ddy(WaveP.xy);
 float2 TexelCenter = float2(.5/256.0,.5/256.0);
-float4 G0 = Texture2DSampleGrad(Grad0, Grad0Sampler, P.xy/L.x+TexelCenter, DX/L.x, DY/L.x);
-float4 G1 = Texture2DSampleGrad(Grad1, Grad1Sampler, P.xy/L.y+TexelCenter, DX/L.y, DY/L.y);
-float4 G2 = Texture2DSampleGrad(Grad2, Grad2Sampler, P.xy/L.z+TexelCenter, DX/L.z, DY/L.z);
+float4 G0 = Texture2DSampleGrad(Grad0, Grad0Sampler, WaveP.xy/L.x+WavePhase01.xy+TexelCenter, DX/L.x, DY/L.x);
+float4 G1 = Texture2DSampleGrad(Grad1, Grad1Sampler, WaveP.xy/L.y+WavePhase01.zw+TexelCenter, DX/L.y, DY/L.y);
+float4 G2 = Texture2DSampleGrad(Grad2, Grad2Sampler, WaveP.xy/L.z+WavePhase2.xy+TexelCenter, DX/L.z, DY/L.z);
 // Preserve the slope of resolved short waves. SampleGrad already integrates
 // high frequencies over each pixel before the distance fade takes effect.
 float Distant = smoothstep(120000.0,600000.0,length(P.xyz-View.xyz));
@@ -204,7 +209,7 @@ return pow(max(Var,1.e-6),lerp(Params.y,1.0,saturate(Ramp+H)));
 
 
 def add_source_slope_moments(mat, nodes, amplitude, variation_extra):
-    inputs = {key: nodes[key] for key in ("P", "View", "T", "Lengths", "Grad0", "Grad1", "Grad2", "M0", "M1", "M2")}
+    inputs = {key: nodes[key] for key in ("P", "WaveP", "View", "T", "Lengths", "WavePhase01", "WavePhase2", "Grad0", "Grad1", "Grad2", "M0", "M1", "M2")}
     inputs.update({"Amplitude": amplitude, "Extra": variation_extra,
         "DetailStrength": packed_parameter(mat, "WaterDetailStrength", (.32,.10,0,0)),
         "DetailMoments": texture_object(mat, "WaterDetailMoments", ASSETS.load_asset("/Game/Naval/WaterDetail/T_WaterDetailMoments"))})
@@ -271,7 +276,7 @@ Environment*=Optics.x;
 // Multiplying by 2*pi/(power+1) in sea_037 cancels the normalization.
 float Power=exp2(18.0*GlitterGlossiness-2.0);
 float SpecularRoughness=saturate(1.0-GlitterGlossiness);
-float2 U0=P.xy/Lengths.x+.5/256.0;
+float2 U0=WaveP.xy/Lengths.x+WavePhase01.xy+.5/256.0;
 float U=Texture2DSampleGrad(Grad0,Grad0Sampler,U0,ddx(U0),ddy(U0)).w;
 float3 L=normalize(SunVector.xyz);
 float NL=dot(N,L);
@@ -306,7 +311,8 @@ Spec*=1-CaptureCoverage*CaptureMix;
 // buffer. Use the preset turbidity hue rather than a view-independent fill.
 float3 Body=Turbid.rgb*float3(.90,.72,.58)*Turbid.a*BodyGain*(.70+.30*Sun.r);
 return float4(((Environment+Sun*Spec)*F+Body*(1-F))*(1-Foam)*RadianceUnits,F);
-""", {"P": nodes["P"], "View": nodes["View"], "Slope": slopes, "N": normal,
+""", {"P": nodes["P"], "WaveP": nodes["WaveP"], "WavePhase01": nodes["WavePhase01"],
+        "View": nodes["View"], "Slope": slopes, "N": normal,
         "Lengths": nodes["Lengths"], "Grad0": nodes["Grad0"],
         "Foam": foam,
         "Probe": texture_object(mat, "SourceReflectionProbe", probe),
@@ -398,7 +404,7 @@ def build_ocean(textures, probe):
     nodes = common_nodes(mat, textures)
     for index in range(3):
         nodes[f"M{index}"] = texture_object(mat, f"Moment{index}", textures["T_FFTZero"])
-    local_water = {"LocalDomain": packed_parameter(mat, "LocalWaterDomain", (0,0,97500,1500)),
+    local_water = {"LocalDomainRelative": packed_parameter(mat, "LocalWaterDomainRelative", (0,0,97500,1500)),
                    "LocalField": texture_object(mat, "LocalWaterField", textures["T_FFTZero"])}
     add_displacement(mat, nodes, local_water)
     gradients = add_gradients(mat, nodes)
@@ -411,7 +417,7 @@ def build_ocean(textures, probe):
     surface_wake = add_source_wake_foam(mat, surface_position, textures)
     # sea_008 adds height in the vertex pass, sea_049 adds local gradients
     # to both lighting slopes. The state texture packs H,V,gradient X,Y.
-    foam_inputs = {key: nodes[key] for key in ("P", "View", "Lengths", "Grad0", "Grad1", "Grad2", "M0", "M1", "M2")}
+    foam_inputs = {key: nodes[key] for key in ("P", "WaveP", "View", "Lengths", "WavePhase01", "WavePhase2", "Grad0", "Grad1", "Grad2", "M0", "M1", "M2")}
     foam_inputs.update({
         "Amplitude": amplitude,
         "Profile": packed_parameter(mat, "SourceFoamSurface", (1,1,.5,.59)),
@@ -427,12 +433,12 @@ def build_ocean(textures, probe):
     foam = custom(mat, "return State.x;", {"State": foam_state}, FLOAT1)
     debug = scalar(mat, "FoamDebug", 0.0)
     normal = custom(mat, """
-float2 UV=(P.xy-LocalDomain.xy)/LocalDomain.z+.5;
+float2 UV=(WaveP.xy-LocalDomainRelative.xy)/LocalDomainRelative.z+.5;
 float2 Local=0;
 if (all(UV>=0) && all(UV<=1))
     Local=Texture2DSampleLevel(LocalField, LocalFieldSampler, UV, 0).ba;
 return normalize(float3(-G.xy+Local+Foam.yz,1));
-""", {"G": slopes, "Foam": foam_state, "P": nodes["P"], **local_water}, FLOAT3)
+""", {"G": slopes, "Foam": foam_state, "WaveP": nodes["WaveP"], **local_water}, FLOAT3)
     property_link(normal, unreal.MaterialProperty.MP_NORMAL)
     tint = vector(mat, "WaterSurfaceTint", (.005, .027, .039, 1))
     foam_tint = vector(mat, "FoamTint", (.30, .39, .42, 1))

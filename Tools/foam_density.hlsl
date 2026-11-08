@@ -1,14 +1,14 @@
 // Persistent FFT foam energy selects connected regions. Texture values reveal
 // film, branching membranes and bubbles at different densities; no stamp cells.
 float3 L=max(Lengths.xyz,1.0);
-float2 DX=ddx(P.xy), DY=ddy(P.xy);
+float2 DX=ddx(WaveP.xy), DY=ddy(WaveP.xy);
 float2 Centre=.5/256.0;
-float4 G0=Texture2DSampleGrad(Grad0,Grad0Sampler,P.xy/L.x+Centre,DX/L.x,DY/L.x);
-float4 G1=Texture2DSampleGrad(Grad1,Grad1Sampler,P.xy/L.y+Centre,DX/L.y,DY/L.y);
-float4 G2=Texture2DSampleGrad(Grad2,Grad2Sampler,P.xy/L.z+Centre,DX/L.z,DY/L.z);
-float J0=Texture2DSampleGrad(M0,M0Sampler,P.xy/L.x+Centre,DX/L.x,DY/L.x).w;
-float J1=Texture2DSampleGrad(M1,M1Sampler,P.xy/L.y+Centre,DX/L.y,DY/L.y).w;
-float J2=Texture2DSampleGrad(M2,M2Sampler,P.xy/L.z+Centre,DX/L.z,DY/L.z).w;
+float4 G0=Texture2DSampleGrad(Grad0,Grad0Sampler,WaveP.xy/L.x+WavePhase01.xy+Centre,DX/L.x,DY/L.x);
+float4 G1=Texture2DSampleGrad(Grad1,Grad1Sampler,WaveP.xy/L.y+WavePhase01.zw+Centre,DX/L.y,DY/L.y);
+float4 G2=Texture2DSampleGrad(Grad2,Grad2Sampler,WaveP.xy/L.z+WavePhase2.xy+Centre,DX/L.z,DY/L.z);
+float J0=Texture2DSampleGrad(M0,M0Sampler,WaveP.xy/L.x+WavePhase01.xy+Centre,DX/L.x,DY/L.x).w;
+float J1=Texture2DSampleGrad(M1,M1Sampler,WaveP.xy/L.y+WavePhase01.zw+Centre,DX/L.y,DY/L.y).w;
+float J2=Texture2DSampleGrad(M2,M2Sampler,WaveP.xy/L.z+WavePhase2.xy+Centre,DX/L.z,DY/L.z).w;
 float Weight=saturate(2.0*Amplitude);
 float Energy=(G0.z+G1.z+G2.z)*Weight;
 // Density is optical coverage of a fine foam film. Limit its range so a strong

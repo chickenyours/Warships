@@ -41,6 +41,7 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMaterial;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SourceSky;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> FarWater;
+    FVector FarWaterOffset = FVector::ZeroVector;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UOceanPlanarCaptureComponent> PlanarCapture;
     UPROPERTY(VisibleAnywhere) TObjectPtr<USpectralOceanComponent> SpectralOcean;
     UPROPERTY(Transient) TObjectPtr<UTextureRenderTarget2D> LocalWaterFields[2];

@@ -3,6 +3,7 @@
 #include "SeaFeedback.h"
 #include "SpectralOceanComponent.h"
 #include "NavalInputChecks.h"
+#include "NavalGameplayConfig.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
@@ -62,6 +63,7 @@ void ANavalShip::BeginPlay()
 {
     Super::BeginPlay();
     if (!Definition) Definition = LoadObject<UShipDefinition>(nullptr, TEXT("/Game/Naval/DA_Gneisenau.DA_Gneisenau"));
+    if (Definition) Definition = DuplicateObject<UShipDefinition>(Definition, this);
     if (!Definition)
     {
         Definition = NewObject<UShipDefinition>(this);
@@ -73,6 +75,7 @@ void ANavalShip::BeginPlay()
             Definition->Mounts.Add(Mount);
         }
     }
+    FNavalGameplayConfig::Apply(*Definition);
     if (Definition->HullMesh) HullVisual->SetStaticMesh(Definition->HullMesh);
     else
     {
@@ -499,9 +502,10 @@ void ANavalTrialGameMode::StartPlay()
         const TWeakObjectPtr<ANavalShip> VisualTarget = Target;
         const bool bStraightWake = FParse::Param(FCommandLine::Get(), TEXT("WakeStraightTest"));
         const bool bFoamEvolution = FParse::Param(FCommandLine::Get(), TEXT("FoamEvolutionTest"));
+        const bool bFarOcean = FParse::Param(FCommandLine::Get(), TEXT("FarOceanVisualTest"));
         const int CaptureCount = bFoamEvolution ? 24 : 3;
         const bool bOpenWaterFoamView = bFoamEvolution || FParse::Param(FCommandLine::Get(), TEXT("OpenWaterFoamView"));
-        GetWorld()->GetTimerManager().SetTimer(State->Timer, FTimerDelegate::CreateWeakLambda(this, [this, State, VisualTarget, bOpenWaterFoamView, bFoamEvolution, CaptureCount, bStraightWake]()
+        GetWorld()->GetTimerManager().SetTimer(State->Timer, FTimerDelegate::CreateWeakLambda(this, [this, State, VisualTarget, bOpenWaterFoamView, bFoamEvolution, bFarOcean, CaptureCount, bStraightWake]()
         {
             // ClearTimer can destroy its delegate; keep captured state alive until return.
             const TSharedRef<FVisualTrialState> LiveState = State;
@@ -527,7 +531,8 @@ void ANavalTrialGameMode::StartPlay()
                 const TCHAR* Names[] = {TEXT("NavalHullFixed.png"), TEXT("NavalWakeFFT.png"), TEXT("NavalOceanFFT.png")};
                 for (int Index = 0; Index < CaptureCount; ++Index)
                 {
-                    const FString Name = bFoamEvolution ? FString::Printf(TEXT("FoamEvolution_%02d.png"), Index) : FString(Names[Index]);
+                    const FString Name = bFoamEvolution ? FString::Printf(TEXT("FoamEvolution_%02d.png"), Index)
+                        : bFarOcean ? FString::Printf(TEXT("NavalFarOcean_%d.png"), Index) : FString(Names[Index]);
                     LiveState->Paths[Index] = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / Name);
                     LiveState->PreviousTimestamps[Index] = IFileManager::Get().GetTimeStamp(*LiveState->Paths[Index]);
                 }
@@ -538,7 +543,8 @@ void ANavalTrialGameMode::StartPlay()
                     Player->SetActorRotation(FRotator(0,Heading,0));
                     Player->Motion->ResetHeadingAfterTeleport(Heading);
                 }
-                Player->SetActorLocation(FVector(-180000, -160000, 0), false, nullptr, ETeleportType::TeleportPhysics);
+                Player->SetActorLocation(bFarOcean ? FVector(100000000., 100000000., 0.)
+                    : FVector(-180000., -160000., 0.), false, nullptr, ETeleportType::TeleportPhysics);
                 LiveState->FixedAnchor = Player->GetActorLocation();
                 Player->Motion->bStationary = bOpenWaterFoamView;
                 Player->Motion->Gear = bOpenWaterFoamView ? 0 : 4;
@@ -575,7 +581,7 @@ void ANavalTrialGameMode::StartPlay()
                 if (LiveState->Trail.Num() > 160) LiveState->Trail.RemoveAt(0);
                 LiveState->LastTrailSample = Now;
             }
-            const int ViewPhase = bFoamEvolution ? 0 : FMath::Min(LiveState->Phase, 2);
+            const int ViewPhase = bFoamEvolution || bFarOcean ? 0 : FMath::Min(LiveState->Phase, 2);
             FVector CameraPosition;
             FRotator CameraRotation;
             if (bOpenWaterFoamView && ViewPhase != 2)
@@ -643,7 +649,7 @@ void ANavalTrialGameMode::StartPlay()
                 LiveState->PhaseStartTime = Now;
             }
             if (LiveState->Phase < CaptureCount && !LiveState->bWaitingForScreenshot && !FScreenshotRequest::IsScreenshotRequested()
-                && Now - LiveState->PhaseStartTime >= (bFoamEvolution && LiveState->Phase > 0 ? 1.0 : 12.0))
+                && Now - LiveState->PhaseStartTime >= (bFarOcean ? 3.0 : bFoamEvolution && LiveState->Phase > 0 ? 1.0 : 12.0))
             {
                 FScreenshotRequest::RequestScreenshot(LiveState->Paths[LiveState->Phase], false, false);
                 LiveState->bWaitingForScreenshot = true;

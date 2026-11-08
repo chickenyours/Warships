@@ -1,6 +1,8 @@
 float3 L=max(Lengths.xyz,1.0);
-float2 DX=ddx(P.xy), DY=ddy(P.xy);
-float2 U0=P.xy/L.x+.5/256.0, U1=P.xy/L.y+.5/256.0, U2=P.xy/L.z+.5/256.0;
+float2 DX=ddx(WaveP.xy), DY=ddy(WaveP.xy);
+float2 U0=WaveP.xy/L.x+WavePhase01.xy+.5/256.0;
+float2 U1=WaveP.xy/L.y+WavePhase01.zw+.5/256.0;
+float2 U2=WaveP.xy/L.z+WavePhase2.xy+.5/256.0;
 float Warp=Extra.z*saturate((length(View.xyz-P.xyz)/1500.0-8.0)/42.0);
 U0+=Warp*float2(sin(U0.y*Extra.w),cos(U0.x*Extra.w));
 U1+=Warp*float2(sin(U1.y*Extra.w),cos(U1.x*Extra.w));

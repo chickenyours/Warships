@@ -113,6 +113,35 @@ void USpectralOceanComponent::BeginPlay()
     if (!Profile) Profile = NewObject<UOceanSpectrumProfile>(this);
     InitializeSpectrum();
     ActiveOcean = this;
+    if (FParse::Param(FCommandLine::Get(), TEXT("OceanFarQueryValidate")))
+    {
+        double MaxStepCm = 0.;
+        bool bFinite = true;
+        for (int32 Axis = 0; Axis < 2; ++Axis)
+        {
+            const FVector Start(Axis == 0 ? 100000000. : -100000000.,
+                Axis == 0 ? -100000000. : 100000000., 0.);
+            double Previous = SampleHeight(Start, 11.);
+            for (int32 Index = 1; Index <= 128; ++Index)
+            {
+                const FVector Offset = Axis == 0 ? FVector(Index * 10., 0, 0) : FVector(0, Index * 10., 0);
+                const double Current = SampleHeight(Start + Offset, 11.);
+                bFinite &= FMath::IsFinite(Current);
+                MaxStepCm = FMath::Max(MaxStepCm, FMath::Abs(Current - Previous));
+                Previous = Current;
+            }
+        }
+        const bool bPass = bFinite && MaxStepCm < 25.;
+        if (bPass)
+        {
+            UE_LOG(LogTemp, Display, TEXT("OCEAN_FAR_QUERY_PASS max_10cm_step=%.4fcm range=1000km"), MaxStepCm);
+        }
+        else
+        {
+            UE_LOG(LogTemp, Error, TEXT("OCEAN_FAR_QUERY_FAIL max_10cm_step=%.4fcm range=1000km"), MaxStepCm);
+        }
+        if (!bPass) FPlatformMisc::RequestExitWithStatus(false, 3);
+    }
     UE_LOG(LogTemp, Display, TEXT("OCEAN_SOURCE_PRESET %s"), *Profile->SourcePreset.ToString());
     UE_LOG(LogTemp, Display, TEXT("OCEAN_APPEARANCE profile=%s time_scale=%.2f foam_fade=%.3f foam_coverage=%.3f ripple=%.2f"),
         *Profile->GetName(), Profile->WaveTimeScale, Profile->FoamFadeRate, Profile->FoamCoverage, Profile->WindRippleStrength);
@@ -177,6 +206,8 @@ void USpectralOceanComponent::InitializeSpectrum()
             Pixels[Y*SpectrumResolution+X] = FLinearColor(A.X,A.Y,B.X,B.Y);
             FMode Mode;
             Mode.K = FVector2f((X<SpectrumResolution/2?X:X-SpectrumResolution)*Tau/Band.PatchLength,(Y<SpectrumResolution/2?Y:Y-SpectrumResolution)*Tau/Band.PatchLength);
+            Mode.PatchLength = Band.PatchLength;
+            Mode.BandIndex = uint8(BandIndex);
             const double Magnitude = Mode.K.Size();
             Mode.H0=A; Mode.Opposite=B;
             Mode.Omega=FMath::Sqrt(9.81*Magnitude*FMath::Tanh(FMath::Min(Magnitude*Profile->Depth,20.)));
@@ -313,10 +344,12 @@ double USpectralOceanComponent::EvaluateHeight(const TArray<FMode>& Modes,const 
     double Height=0.;
     for(const FMode& Mode:Modes)
     {
-        float S,C; FMath::SinCos(&S,&C,float(Mode.Omega*Time));
+        double S,C; FMath::SinCos(&S,&C,double(Mode.Omega)*Time);
         const double Real=(Mode.H0.X+Mode.Opposite.X)*C-(Mode.H0.Y+Mode.Opposite.Y)*S;
         const double Imag=(Mode.H0.Y-Mode.Opposite.Y)*C+(Mode.H0.X-Mode.Opposite.X)*S;
-        float SP,CP; FMath::SinCos(&SP,&CP,float(Mode.K.X*Position.X+Mode.K.Y*Position.Y));
+        const double Period = FMath::Max(1., double(Mode.PatchLength));
+        double SP,CP; FMath::SinCos(&SP,&CP,double(Mode.K.X)*FMath::Fmod(Position.X, Period)
+            + double(Mode.K.Y)*FMath::Fmod(Position.Y, Period));
         Height+=Real*CP-Imag*SP;
     }
     return Height;
@@ -330,15 +363,29 @@ double USpectralOceanComponent::SampleHeight(const FVector& Position,double Time
     // The source query shader also iterates four times to invert horizontal choppiness.
     const FVector2d Desired=FVector2d(Position.X,Position.Y)/Profile->SpectrumUnitCentimeters;
     FVector2d Undisplaced=Desired;
+    // Every retained mode repeats at its band's patch length. Wrap in double
+    // before converting the small phase to float for the hot sin/cos loop.
+    auto WrappedPosition = [this](const FVector2d& Point, FVector2d (&Wrapped)[3])
+    {
+        for (int32 Band = 0; Band < 3; ++Band)
+        {
+            const double Period = Profile->Bands.IsValidIndex(Band)
+                ? FMath::Max(1., double(Profile->Bands[Band].PatchLength)) : 1.;
+            Wrapped[Band] = FVector2d(FMath::Fmod(Point.X, Period), FMath::Fmod(Point.Y, Period));
+        }
+    };
     for(int Iteration=0;Iteration<4;++Iteration)
     {
         FVector2d Offset=FVector2d::ZeroVector;
+        FVector2d Wrapped[3];
+        WrappedPosition(Undisplaced, Wrapped);
         for(int32 Index=0;Index<PhysicsModes.Num();++Index)
         {
             const FMode& Mode=PhysicsModes[Index];
             const FPhysicsPhase& Phase=PhysicsPhases[Index];
+            const FVector2d& P = Wrapped[Mode.BandIndex];
             float S,C;
-            FMath::SinCos(&S,&C,float(Mode.K.X*Undisplaced.X+Mode.K.Y*Undisplaced.Y));
+            FMath::SinCos(&S,&C,float(double(Mode.K.X)*P.X+double(Mode.K.Y)*P.Y));
             const double Horizontal=(Phase.Real*S+Phase.Imag*C)*Phase.ChoppyOverK;
             Offset.X+=Mode.K.X*Horizontal;
             Offset.Y+=Mode.K.Y*Horizontal;
@@ -346,12 +393,15 @@ double USpectralOceanComponent::SampleHeight(const FVector& Position,double Time
         Undisplaced=Desired-Offset;
     }
     double Height=0.;
+    FVector2d Wrapped[3];
+    WrappedPosition(Undisplaced, Wrapped);
     for(int32 Index=0;Index<PhysicsModes.Num();++Index)
     {
         const FMode& Mode=PhysicsModes[Index];
         const FPhysicsPhase& Phase=PhysicsPhases[Index];
+        const FVector2d& P = Wrapped[Mode.BandIndex];
         float S,C;
-        FMath::SinCos(&S,&C,float(Mode.K.X*Undisplaced.X+Mode.K.Y*Undisplaced.Y));
+        FMath::SinCos(&S,&C,float(double(Mode.K.X)*P.X+double(Mode.K.Y)*P.Y));
         Height+=Phase.Real*C-Phase.Imag*S;
     }
     return Height*Profile->SpectrumUnitCentimeters;
@@ -365,8 +415,8 @@ void USpectralOceanComponent::UpdatePhysicsPhases(double Time) const
     {
         const FMode& Mode=PhysicsModes[Index];
         FPhysicsPhase& Phase=PhysicsPhases[Index];
-        float S,C;
-        FMath::SinCos(&S,&C,float(Mode.Omega*Time));
+        double S,C;
+        FMath::SinCos(&S,&C,double(Mode.Omega)*Time);
         Phase.Real=(Mode.H0.X+Mode.Opposite.X)*C-(Mode.H0.Y+Mode.Opposite.Y)*S;
         Phase.Imag=(Mode.H0.Y-Mode.Opposite.Y)*C+(Mode.H0.X-Mode.Opposite.X)*S;
         const float K=Mode.K.Size();
