@@ -236,6 +236,15 @@ namespace
                 UE_LOG(LogTemp, Display, TEXT("NAVAL_INPUT_MEASURE fire_input_seen=1 reloading_mounts=%d hits=%d (no hit assertion)"), Reloading, S.Ship->TotalHits);
                 return S.Ship->FireControl->bFiring ? FString(TEXT("LMB release did not clear firing")) : FString();
             }, 0., 1);
+
+        Add(State, TEXT("M enters tactical mode"), [](FNavalInputState& S) { Tap(S, EKeys::M); },
+            [](FNavalInputState& S) { return S.Controller->bTacticalMode ? FString() : FString(TEXT("M did not switch to tactical mode")); }, .15);
+        Add(State, TEXT("F advances tactical engine order"), [](FNavalInputState& S) { Tap(S, EKeys::F); },
+            [](FNavalInputState& S) { return ExpectNear(TEXT("tactical gear"), S.Ship->Motion->Gear, 1); });
+        Add(State, TEXT("V reduces tactical engine order"), [](FNavalInputState& S) { Tap(S, EKeys::V); },
+            [](FNavalInputState& S) { return ExpectNear(TEXT("tactical gear"), S.Ship->Motion->Gear, 0); });
+        Add(State, TEXT("M restores sight mode"), [](FNavalInputState& S) { Tap(S, EKeys::M); },
+            [](FNavalInputState& S) { return !S.Controller->bTacticalMode ? FString() : FString(TEXT("M did not restore sight mode")); }, .15);
     }
 
     void Finish(FNavalInputState& State, UWorld& World, const FString& Error)

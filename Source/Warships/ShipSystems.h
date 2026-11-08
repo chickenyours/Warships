@@ -85,6 +85,7 @@ public:
     UPROPERTY(BlueprintReadOnly) FVector Velocity = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) float YawRate = 0.f;
     UPROPERTY(EditAnywhere) bool bStationary = false;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) float HandlingResponseScale = 1.5f;
 private:
     void Step(float Dt);
     double RemainingTime = 0.;
@@ -211,9 +212,27 @@ public:
     bool bBinocular = false;
     bool bFreeLook = false;
     bool bBridge = false;
+    bool bTacticalMode = true;
+    bool bNavigationActive = false;
+    bool bNavigationBraking = false;
+    bool bTacticalAimSet = false;
+    FVector NavigationPoint = FVector::ZeroVector;
+    FVector TacticalAimPoint = FVector::ZeroVector;
     FVector AimPoint;
     float GetScopeMagnification() const;
 private:
+    void ToggleControlMode();
+    void TacticalGearUp();
+    void TacticalGearDown();
+    void TacticalFire();
+    void TacticalNavigate();
+    void TacticalAim();
+    void PitchModifierStart();
+    void PitchModifierEnd();
+    bool CursorWorldPoint(FVector& Point, ANavalShip*& HitShip) const;
+    void UpdateNavigation(float Dt, ANavalShip& Ship);
+    void UpdateTacticalCamera(float Dt, ANavalShip& Ship);
+    void ApplyControlMode();
     void GearUp();
     void GearDown();
     void Rudder(float Value);
@@ -235,6 +254,11 @@ private:
     float ViewPitch = -40.f;
     float SavedPitch = -40.f;
     float CameraDistance = 90000.f;
+    float TacticalDistance = 160000.f;
+    float TacticalPitch = -40.f;
+    float TacticalYaw = 35.f;
+    FVector TacticalPan = FVector::ZeroVector;
+    bool bPitchModifier = false;
     float HeldAimYaw = 0.f;
     float HeldAimPitch = -40.f;
     float LeadSolveCountdown = 0.f;

@@ -30,15 +30,48 @@ void ANavalTrialHUD::DrawHUD()
     const float CenterX = Width * .5f;
     const float CenterY = Height * .5f;
     FLinearColor ReticleColor = Ship->FireControl->bValidSolution ? White : Red;
-    DrawLine(CenterX - 80 * Scale, CenterY, CenterX - 12 * Scale, CenterY, ReticleColor, 1.f);
-    DrawLine(CenterX + 12 * Scale, CenterY, CenterX + 80 * Scale, CenterY, ReticleColor, 1.f);
-    DrawLine(CenterX, CenterY - 8 * Scale, CenterX, CenterY + 8 * Scale, ReticleColor, 1.f);
-    for (int Index = -4; Index <= 4; ++Index)
-        if (Index != 0) DrawLine(CenterX + Index * 18 * Scale, CenterY - 3 * Scale, CenterX + Index * 18 * Scale, CenterY + 3 * Scale, ReticleColor);
+    if (!Controller->bTacticalMode)
+    {
+        DrawLine(CenterX - 80 * Scale, CenterY, CenterX - 12 * Scale, CenterY, ReticleColor, 1.f);
+        DrawLine(CenterX + 12 * Scale, CenterY, CenterX + 80 * Scale, CenterY, ReticleColor, 1.f);
+        DrawLine(CenterX, CenterY - 8 * Scale, CenterX, CenterY + 8 * Scale, ReticleColor, 1.f);
+        for (int Index = -4; Index <= 4; ++Index)
+            if (Index != 0) DrawLine(CenterX + Index * 18 * Scale, CenterY - 3 * Scale, CenterX + Index * 18 * Scale, CenterY + 3 * Scale, ReticleColor);
+    }
     const float Range = FVector::Dist2D(Ship->GetActorLocation(), Ship->FireControl->AimPoint)
         / (Ship->Definition->WorldCentimetersPerMeter * 1000.f);
-    Label(Ship->FireControl->bValidSolution ? FString::Printf(TEXT("%.2f km    %.1f s"), Range, Ship->FireControl->FlightTime)
-        : FString::Printf(TEXT("%.2f km    NO SOLUTION"), Range), CenterX - 65 * Scale, CenterY + 20 * Scale, White);
+    if (!Controller->bTacticalMode)
+        Label(Ship->FireControl->bValidSolution ? FString::Printf(TEXT("%.2f km    %.1f s"), Range, Ship->FireControl->FlightTime)
+            : FString::Printf(TEXT("%.2f km    NO SOLUTION"), Range), CenterX - 65 * Scale, CenterY + 20 * Scale, White);
+    else
+    {
+        Label(TEXT("TACTICAL COMMAND"), 35 * Scale, 95 * Scale, Cyan, 1.05f);
+        Label(Controller->bNavigationActive ? (Controller->bNavigationBraking ? TEXT("WAYPOINT  /  BRAKING") : TEXT("WAYPOINT  /  STEERING"))
+            : TEXT("RIGHT CLICK SEA  /  ORDER COURSE"), 35 * Scale, 119 * Scale, White, .8f);
+        Label(Controller->bTacticalAimSet ? (Ship->FireControl->bValidSolution
+            ? FString::Printf(TEXT("GUN TARGET %.2f km  /  %.1f s"), Range, Ship->FireControl->FlightTime)
+            : FString::Printf(TEXT("GUN TARGET %.2f km  /  NO SOLUTION"), Range))
+            : TEXT("LEFT CLICK  /  SET GUN TARGET"), 35 * Scale, 140 * Scale, ReticleColor, .8f);
+        FVector2D ShipScreen, Screen;
+        const bool bShipScreen = Controller->ProjectWorldLocationToScreen(Ship->GetActorLocation(), ShipScreen);
+        if (Controller->bNavigationActive && Controller->ProjectWorldLocationToScreen(Controller->NavigationPoint, Screen))
+        {
+            if (bShipScreen) DrawLine(ShipScreen.X, ShipScreen.Y, Screen.X, Screen.Y, Gold, 1.5f);
+            DrawLine(Screen.X - 11 * Scale, Screen.Y, Screen.X - 3 * Scale, Screen.Y, Gold, 2.f);
+            DrawLine(Screen.X + 3 * Scale, Screen.Y, Screen.X + 11 * Scale, Screen.Y, Gold, 2.f);
+            DrawLine(Screen.X, Screen.Y - 11 * Scale, Screen.X, Screen.Y + 11 * Scale, Gold, 2.f);
+            Label(TEXT("COURSE"), Screen.X + 14 * Scale, Screen.Y - 15 * Scale, Gold, .8f);
+        }
+        if (Controller->bTacticalAimSet && Controller->ProjectWorldLocationToScreen(Controller->TacticalAimPoint, Screen))
+        {
+            if (bShipScreen) DrawLine(ShipScreen.X, ShipScreen.Y, Screen.X, Screen.Y, ReticleColor, 1.f);
+            DrawLine(Screen.X - 14 * Scale, Screen.Y, Screen.X - 4 * Scale, Screen.Y, ReticleColor, 2.f);
+            DrawLine(Screen.X + 4 * Scale, Screen.Y, Screen.X + 14 * Scale, Screen.Y, ReticleColor, 2.f);
+            DrawLine(Screen.X, Screen.Y - 14 * Scale, Screen.X, Screen.Y - 4 * Scale, ReticleColor, 2.f);
+            DrawLine(Screen.X, Screen.Y + 4 * Scale, Screen.X, Screen.Y + 14 * Scale, ReticleColor, 2.f);
+            Label(TEXT("GUN AIM"), Screen.X + 16 * Scale, Screen.Y + 7 * Scale, ReticleColor, .8f);
+        }
+    }
     if (Controller->bBinocular)
         Label(FString::Printf(TEXT("x%.1f   WHEEL ZOOM"), Controller->GetScopeMagnification()), CenterX + 100 * Scale, CenterY + 20 * Scale, Cyan, .8f);
     if (Controller->bFreeLook) Label(TEXT("FREE LOOK / AIM HELD"), CenterX - 80 * Scale, CenterY + 42 * Scale, Gold, .9f);
@@ -93,7 +126,10 @@ void ANavalTrialHUD::DrawHUD()
         Label(FString::Printf(TEXT("%c  x2"), 'A' + Index), X + 9 * Scale, Y + 6 * Scale, Color);
         Label(Gun.ReloadRemaining > 0 ? FString::Printf(TEXT("%.1fs"), Gun.ReloadRemaining) : !Gun.bCanBear ? TEXT("ARC") : !Gun.bAligned ? TEXT("TURN") : Gun.bImpactOnTerrain ? TEXT("LAND") : TEXT("READY"), X + 9 * Scale, Y + 27 * Scale, Color, .8f);
     }
-    Label(TEXT("W/S gear  A/D rudder  Q/E hold  LMB single / double salvo / hold ripple  Shift scope  Wheel zoom  X lock  RMB look  V bridge  R reset"), 25 * Scale, Height - 20 * Scale, White, .68f);
+    Label(Controller->bTacticalMode
+        ? TEXT("RMB course  F/V engine  Q/E helm  LMB aim  SPACE fire  Edge pan  Wheel range  Shift+Wheel angle  M sight")
+        : TEXT("W/S gear  A/D rudder  Q/E hold  LMB fire  Shift scope  Wheel zoom  X lock  RMB look  V bridge  M tactical"),
+        25 * Scale, Height - 20 * Scale, White, .68f);
 
     // North-up local chart, matching world geometry in metres.
     const float MapSize = 190 * Scale;

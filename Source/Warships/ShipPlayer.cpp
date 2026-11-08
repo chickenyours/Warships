@@ -113,8 +113,8 @@ FVector ANavalShip::GetVelocity() const { return Motion->Velocity; }
 void ANavalPlayerController::BeginPlay()
 {
     Super::BeginPlay();
-    bShowMouseCursor = false;
-    SetInputMode(FInputModeGameOnly());
+    if (FParse::Param(FCommandLine::Get(), TEXT("NavalInputTest"))) bTacticalMode = false;
+    ApplyControlMode();
 }
 
 void ANavalPlayerController::SetupInputComponent()
@@ -137,13 +137,21 @@ void ANavalPlayerController::SetupInputComponent()
     InputComponent->BindAxis(TEXT("MouseX"), this, &ANavalPlayerController::MouseX);
     InputComponent->BindAxis(TEXT("MouseY"), this, &ANavalPlayerController::MouseY);
     InputComponent->BindAxis(TEXT("Zoom"), this, &ANavalPlayerController::Zoom);
+    InputComponent->BindAction(TEXT("ControlMode"), IE_Pressed, this, &ANavalPlayerController::ToggleControlMode);
+    InputComponent->BindAction(TEXT("TacticalGearUp"), IE_Pressed, this, &ANavalPlayerController::TacticalGearUp);
+    InputComponent->BindAction(TEXT("TacticalGearDown"), IE_Pressed, this, &ANavalPlayerController::TacticalGearDown);
+    InputComponent->BindAction(TEXT("TacticalFire"), IE_Pressed, this, &ANavalPlayerController::TacticalFire);
+    InputComponent->BindAction(TEXT("TacticalNavigate"), IE_Pressed, this, &ANavalPlayerController::TacticalNavigate);
+    InputComponent->BindAction(TEXT("TacticalAim"), IE_Pressed, this, &ANavalPlayerController::TacticalAim);
+    InputComponent->BindAction(TEXT("PitchModifier"), IE_Pressed, this, &ANavalPlayerController::PitchModifierStart);
+    InputComponent->BindAction(TEXT("PitchModifier"), IE_Released, this, &ANavalPlayerController::PitchModifierEnd);
 }
 
 void ANavalPlayerController::GearUp() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(1); }
 void ANavalPlayerController::GearDown() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(-1); }
-void ANavalPlayerController::Rudder(float Value) { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->SetRudder(Value); }
-void ANavalPlayerController::LockPort() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->LockRudder(-1); }
-void ANavalPlayerController::LockStarboard() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->LockRudder(1); }
+void ANavalPlayerController::Rudder(float Value) { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->SetRudder(Value); }
+void ANavalPlayerController::LockPort() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) { if (bTacticalMode) { bNavigationActive = false; Ship->Motion->SetRudder(0.f); } Ship->Motion->LockRudder(-1); } }
+void ANavalPlayerController::LockStarboard() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) { if (bTacticalMode) { bNavigationActive = false; Ship->Motion->SetRudder(0.f); } Ship->Motion->LockRudder(1); } }
 float ANavalPlayerController::GetScopeMagnification() const
 {
     // Observed snake_tail camera zoom states; UE horizontal-FOV conversion is ours.
@@ -153,6 +161,7 @@ float ANavalPlayerController::GetScopeMagnification() const
 
 void ANavalPlayerController::MouseX(float Value)
 {
+    if (bTacticalMode) return;
     const ANavalShip* Ship = Cast<ANavalShip>(GetPawn());
     const float Fov = Ship ? Ship->Camera->FieldOfView : 75.f;
     const float OpticalScale = FMath::Tan(FMath::DegreesToRadians(Fov * .5f)) / FMath::Tan(FMath::DegreesToRadians(37.5f));
@@ -163,6 +172,7 @@ void ANavalPlayerController::MouseX(float Value)
 
 void ANavalPlayerController::MouseY(float Value)
 {
+    if (bTacticalMode) return;
     const ANavalShip* Ship = Cast<ANavalShip>(GetPawn());
     const float Fov = Ship ? Ship->Camera->FieldOfView : 75.f;
     const float OpticalScale = FMath::Tan(FMath::DegreesToRadians(Fov * .5f)) / FMath::Tan(FMath::DegreesToRadians(37.5f));
@@ -172,12 +182,19 @@ void ANavalPlayerController::MouseY(float Value)
 void ANavalPlayerController::Zoom(float Value)
 {
     if (FMath::IsNearlyZero(Value)) return;
+    if (bTacticalMode)
+    {
+        if (bPitchModifier) TacticalPitch = FMath::Clamp(TacticalPitch - Value * 4.f, -80.f, -25.f);
+        else TacticalDistance = FMath::Clamp(TacticalDistance - Value * TacticalDistance * .12f, 30000.f, 650000.f);
+        return;
+    }
     if (bBinocular) ScopeZoomIndex = FMath::Clamp(ScopeZoomIndex + (Value > 0.f ? 1 : -1), 0, 3);
     else CameraDistance = FMath::Clamp(CameraDistance - Value * 3500.f, 22000.f, 100000.f);
 }
 
 void ANavalPlayerController::FireStart()
 {
+    if (bTacticalMode) return;
     if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
     {
         const double Now = GetWorld()->GetTimeSeconds();
@@ -186,10 +203,11 @@ void ANavalPlayerController::FireStart()
         LastFirePressTime = Now;
     }
 }
-void ANavalPlayerController::FireEnd() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bFiring = false; }
-void ANavalPlayerController::ToggleBridge() { bBridge = !bBridge; bBinocular = false; ViewPitch = bBridge ? -2.f : -40.f; }
+void ANavalPlayerController::FireEnd() { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bFiring = false; }
+void ANavalPlayerController::ToggleBridge() { if (bTacticalMode) return; bBridge = !bBridge; bBinocular = false; ViewPitch = bBridge ? -2.f : -40.f; }
 void ANavalPlayerController::FreeLookStart()
 {
+    if (bTacticalMode) return;
     AimRestoreFrames = 0;
     bFreeLook = true;
     HeldAimYaw = ViewYaw;
@@ -204,6 +222,7 @@ void ANavalPlayerController::FreeLookStart()
 }
 void ANavalPlayerController::FreeLookEnd()
 {
+    if (bTacticalMode) return;
     bFreeLook = false;
     ViewYaw = HeldAimYaw;
     ViewPitch = HeldAimPitch;
@@ -220,6 +239,7 @@ void ANavalPlayerController::QuitTrial() { UKismetSystemLibrary::QuitGame(this, 
 
 void ANavalPlayerController::ToggleBinocular()
 {
+    if (bTacticalMode) return;
     bBinocular = !bBinocular;
     bBridge = false;
     if (bBinocular)
@@ -233,6 +253,7 @@ void ANavalPlayerController::ToggleBinocular()
 
 void ANavalPlayerController::SelectTarget()
 {
+    if (bTacticalMode) return;
     ANavalShip* Best = nullptr;
     float BestDistance = 500.f;
     int Width, Height;
@@ -257,6 +278,7 @@ void ANavalPlayerController::PlayerTick(float Dt)
     Super::PlayerTick(Dt);
     ANavalShip* Ship = Cast<ANavalShip>(GetPawn());
     if (!Ship || !Ship->Definition) return;
+    if (bTacticalMode) { UpdateTacticalCamera(Dt, *Ship); return; }
     Ship->CameraArm->TargetArmLength = FMath::FInterpTo(Ship->CameraArm->TargetArmLength,
         bBinocular || bBridge ? 0.f : CameraDistance, Dt, 8.f);
     Ship->CameraArm->SetRelativeLocation(bBridge ? FVector(2500, 0, 3400)

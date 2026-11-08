@@ -1,8 +1,16 @@
 # Warships 海战小样
 
-UE 5.7.1，入口地图 `/Game/Maps/Archipelago`。双击 `LaunchTrial.bat` 优先启动打包好的独立版，也可打开 `Warships.uproject` 后运行地图。海面、岛礁及敌舰在运行时生成。`PackageTrial.bat` 重建海水资产并生成 Windows Development 包至 `Dist/FineWaterTrial`。
+## 双操作模式（本次源码更新）
 
-本轮独立版目标入口为 `Dist/FineWaterTrial/Windows/Warships.exe`。复制试玩包时需要保留整个 `Windows` 文件夹。`LaunchTrial.bat` 优先选择 FineWaterTrial；新包不存在时，仍按原顺序回退到 DensityFoamTrial 等旧版，最后使用编辑器启动。此前版本保留在各自目录中。
+现在默认进入俯视战术模式，M 在俯视战术与原有跟舰瞄准模式之间切换。俯视相机默认向下 40°；鼠标靠近屏幕边缘平移视角，滚轮改变远近（最大距离 650000 UE cm），Shift+滚轮调整俯角。右键海面下达直线航向指令，船体按实际舵速和惯性转向；F/V 改变车钟挡位，Q/E 手动调整舵位并取消自动航向。接近目的地时自动下达停车挡；当前不做绕岛寻路，岛礁碰撞仍由原运动组件处理。
+
+俯视模式左键点击海面或敌舰设定固定世界坐标的火炮目标，空格请求已就绪炮塔齐射。引导 UI 分别显示航行目标、火炮目标、各炮塔当前弹着点、射界/转动/装填与弹道解算状态；目标不会自动命中，移动敌舰仍需手动取提前量。M 切换回旧模式后，W/S、A/D、望远镜、鼠标视角、左键射击、右键自由观察等旧键位照常使用。两种模式共用 `HandlingResponseScale=1.5`，提高车钟、舵机、横向响应和转向速度；这是可调的节奏适配，不是从参考游戏恢复出的内部物理系数。
+
+新试玩包使用 `PackageTacticalTrial.bat` 构建到 `Dist/TacticalTrial/Windows`；启动器优先选择该包。原 `Dist/FineWaterTrial` 独立包保留用于对照。下文 FineWater 验证记录对应旧版。
+
+UE 5.7.1，入口地图 `/Game/Maps/Archipelago`。双击 `LaunchTrial.bat` 优先启动最新的 TacticalTrial 独立版，也可打开 `Warships.uproject` 后运行地图。海面、岛礁及敌舰在运行时生成。`PackageTacticalTrial.bat` 编译并打包当前工程至 `Dist/TacticalTrial`；`PackageTrial.bat` 是旧海水资产重建入口。
+
+当前独立版入口为 `Dist/TacticalTrial/Windows/Warships.exe`。复制试玩包时需要保留整个 `Windows` 文件夹。`LaunchTrial.bat` 首先选择 TacticalTrial；该包不存在时回退到 FineWaterTrial、DensityFoamTrial 等旧版，最后使用编辑器启动。此前版本保留在各自目录中。
 
 默认海水为参考港口调整后的 Harbor。本轮减弱长浪，三层波高合成 RMS 由约 0.75 m 降至约 0.42 m，三层 FFT 域调整为 431/47/7 m，并保留较慢的运动。RMS 是波高统计量，不是最大浪高。`-WaterPreset=Dock` 同样选择 Harbor；`-WaterPreset=DockSource` 使用原 Dock 波谱，`-WaterPreset=Solomon` 使用所罗门群岛 Cloudy 波谱。各预设共用更新后的海面材质和 Demo 地图。原版参数证据见 `Research/ocean_v4/PORT.zh-CN.md`。
 

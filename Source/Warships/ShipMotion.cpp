@@ -79,6 +79,7 @@ void UShipMotionComponent::Step(float Dt)
     ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
     if (!Ship || !Ship->Definition) return;
     const UShipDefinition& Definition = *Ship->Definition;
+    const float ResponseScale = FMath::Max(.1f, HandlingResponseScale);
     if (!bInitialized)
     {
         Heading = Ship->GetActorRotation().Yaw;
@@ -89,7 +90,7 @@ void UShipMotionComponent::Step(float Dt)
     if (!FMath::IsNearlyZero(RudderInput)) LockedRudder = 0.f;
     const float OrderedRudder = GetOrderedRudder();
     // RudderShift is the configured hard-port to hard-starboard travel time.
-    Rudder = FMath::FInterpConstantTo(Rudder, OrderedRudder, Dt, 2.f / FMath::Max(.1f, Definition.RudderShift));
+    Rudder = FMath::FInterpConstantTo(Rudder, OrderedRudder, Dt, 2.f * ResponseScale / FMath::Max(.1f, Definition.RudderShift));
 
     FVector Forward = FRotator(0, Heading, 0).Vector();
     const float Speed = FVector::DotProduct(Velocity, Forward);
@@ -103,7 +104,7 @@ void UShipMotionComponent::Step(float Dt)
     const bool bBraking = Speed * OrderedSpeed < 0.f || FMath::Abs(OrderedSpeed) < FMath::Abs(Speed);
     const float EngineSeconds = bBraking ? Definition.BrakingResponse
         : OrderedSpeed < 0.f ? Definition.ReverseResponse : Definition.EngineResponse;
-    float NextSpeed = FMath::Lerp(Speed, OrderedSpeed, ResponseAlpha(Dt, EngineSeconds));
+    float NextSpeed = FMath::Lerp(Speed, OrderedSpeed, ResponseAlpha(Dt, EngineSeconds / ResponseScale));
     if (Gear == 0 && FMath::Abs(NextSpeed) < .03f * CentimetersPerSecondPerKnot * Definition.MovementScale)
         NextSpeed = 0.f;
 
@@ -111,14 +112,14 @@ void UShipMotionComponent::Step(float Dt)
     const float RadiusFactor = SpeedKnots < 18.f
         ? FMath::Lerp(1.4f, .85f, SpeedKnots / 18.f)
         : FMath::Lerp(.85f, 1.f, FMath::Clamp((SpeedKnots - 18.f) / FMath::Max(1.f, TopSpeed * .75f - 18.f), 0.f, 1.f));
-    const float Radius = FMath::Max(5000.f, Definition.TurningRadiusMeters * Definition.WorldCentimetersPerMeter * RadiusFactor);
+    const float Radius = FMath::Max(5000.f, Definition.TurningRadiusMeters * Definition.WorldCentimetersPerMeter * RadiusFactor / ResponseScale);
     const FVector PlanarRight(-Forward.Y, Forward.X, 0);
     const float LateralSpeed = FVector::DotProduct(Velocity, PlanarRight);
     // A turning radius describes the centre-of-mass path, so v/r uses ground
     // speed, including the small sideways component, rather than surge alone.
     const float SignedGroundSpeed = FMath::Sign(NextSpeed) * FMath::Sqrt(NextSpeed * NextSpeed + LateralSpeed * LateralSpeed);
     const float DesiredYawRate = bStationary ? 0.f : FMath::RadiansToDegrees(SignedGroundSpeed / Radius) * Rudder;
-    YawRate = FMath::Lerp(YawRate, DesiredYawRate, ResponseAlpha(Dt, 2.f));
+    YawRate = FMath::Lerp(YawRate, DesiredYawRate, ResponseAlpha(Dt, 2.f / ResponseScale));
     Heading = FRotator::NormalizeAxis(Heading + YawRate * Dt);
     const FVector OldForward = Forward;
     Forward = FRotator(0, Heading, 0).Vector();
@@ -128,7 +129,7 @@ void UShipMotionComponent::Step(float Dt)
     const FVector LateralVelocity = PropelledVelocity - Forward * ForwardSpeed;
     // TurnLoss already calibrates the longitudinal loss (24 kn at full helm).
     // Reusing ForwardSpeed here applied a second, uncalibrated yaw-projection loss.
-    Velocity = Forward * NextSpeed + LateralVelocity * FMath::Exp(-Dt / 2.5f);
+    Velocity = Forward * NextSpeed + LateralVelocity * FMath::Exp(-Dt * ResponseScale / 2.5f);
     Velocity.Z = 0;
     if (bStationary) Velocity = FVector::ZeroVector;
 
