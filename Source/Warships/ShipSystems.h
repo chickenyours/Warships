@@ -145,6 +145,9 @@ public:
     UPROPERTY(BlueprintReadOnly) FVector AimPoint = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) bool bValidSolution = false;
     UPROPERTY(BlueprintReadOnly) float FlightTime = 0.f;
+    // Multiplies the authored mount rates without changing the ship data asset.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Gunnery|Handling", meta=(ClampMin="0.1", ClampMax="4.0"))
+    float TurretResponseMultiplier = 1.8f;
     UPROPERTY() TArray<FNavalGunState> Guns;
     bool bFiring = false;
 private:
@@ -165,6 +168,8 @@ public:
     ANavalProjectile();
     virtual void Tick(float Dt) override;
     void Launch(ANavalShip* Source, const FVector& InitialVelocity);
+    FVector GetFlightVelocity() const { return Velocity; }
+    ANavalShip* GetShooter() const { return Shooter; }
 private:
     UPROPERTY() TObjectPtr<ANavalShip> Shooter;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Tracer;

@@ -431,8 +431,8 @@ return normalize(float3(-G.xy+Local+Foam.yz,1));
                    {"Tint": tint, "FoamTint": foam_tint, "F": foam, "Debug": debug}, FLOAT3)
     property_link(color, unreal.MaterialProperty.MP_BASE_COLOR)
     roughness = custom(mat, """
-float Distant = smoothstep(30000.0,160000.0,length(P.xyz-View.xyz));
-return lerp(clamp(Roughness+Distant*.035+min(.035,length(fwidth(N))*.13),.08,.3),.78,saturate(F*1.6));
+float Distant = smoothstep(80000.0,400000.0,length(P.xyz-View.xyz));
+return lerp(clamp(Roughness+Distant*.015+min(.035,length(fwidth(N))*.13),.08,.3),.78,saturate(F*1.6));
 """, {"Roughness": scalar(mat, "WaterRoughness", .105), "F": foam, "N": normal,
         "P": nodes["P"], "View": nodes["View"]}, FLOAT1)
     property_link(roughness, unreal.MaterialProperty.MP_ROUGHNESS)

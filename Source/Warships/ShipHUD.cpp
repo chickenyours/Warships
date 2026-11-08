@@ -1,7 +1,9 @@
 #include "ShipSystems.h"
+#include "SeaEnvironment.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/SceneComponent.h"
 
 void ANavalTrialHUD::DrawHUD()
@@ -64,7 +66,12 @@ void ANavalTrialHUD::DrawHUD()
         }
         if (Controller->bTacticalAimSet && Controller->ProjectWorldLocationToScreen(Controller->TacticalAimPoint, Screen))
         {
-            if (bShipScreen) DrawLine(ShipScreen.X, ShipScreen.Y, Screen.X, Screen.Y, ReticleColor, 1.f);
+            if (bShipScreen)
+            {
+                FLinearColor AimGuide = ReticleColor;
+                AimGuide.A = .22f;
+                DrawLine(ShipScreen.X, ShipScreen.Y, Screen.X, Screen.Y, AimGuide, 1.f);
+            }
             DrawLine(Screen.X - 14 * Scale, Screen.Y, Screen.X - 4 * Scale, Screen.Y, ReticleColor, 2.f);
             DrawLine(Screen.X + 4 * Scale, Screen.Y, Screen.X + 14 * Scale, Screen.Y, ReticleColor, 2.f);
             DrawLine(Screen.X, Screen.Y - 14 * Scale, Screen.X, Screen.Y - 4 * Scale, ReticleColor, 2.f);
@@ -75,10 +82,40 @@ void ANavalTrialHUD::DrawHUD()
     if (Controller->bBinocular)
         Label(FString::Printf(TEXT("x%.1f   WHEEL ZOOM"), Controller->GetScopeMagnification()), CenterX + 100 * Scale, CenterY + 20 * Scale, Cyan, .8f);
     if (Controller->bFreeLook) Label(TEXT("FREE LOOK / AIM HELD"), CenterX - 80 * Scale, CenterY + 42 * Scale, Gold, .9f);
+    // The indicator is screen-space; one water sample anchors all nearby gun
+    // directions without repeating the costly CPU spectral query per segment.
+    const double GuideSeaZ = Controller->bTacticalMode
+        ? ASeaEnvironment::WaterHeight(Ship->GetActorLocation(), GetWorld()->GetTimeSeconds()) + 80. : 0.;
     for (int Index = 0; Index < Ship->FireControl->Guns.Num(); ++Index)
     {
         const FNavalGunState& Gun = Ship->FireControl->Guns[Index];
         FVector2D Screen;
+        // Show the CURRENT gun direction on the water near the hull. It is a
+        // heading aid, while the brackets below show the simulated impact.
+        if (Controller->bTacticalMode && Gun.PitchPivot)
+        {
+            const FVector Muzzle = Ship->FireControl->Muzzle(Index, 0);
+            FVector Start = Muzzle;
+            Start.Z = GuideSeaZ;
+            const FVector Heading = FVector(Gun.PitchPivot->GetForwardVector().X,
+                Gun.PitchPivot->GetForwardVector().Y, 0.).GetSafeNormal();
+            const double GuideLength = Gun.bHasPredictedImpact
+                ? FMath::Min(35000., FVector::Dist2D(Start, Gun.PredictedImpact)) : 35000.;
+            const FLinearColor GuideColor = Gun.bCanBear ? Cyan : Gold;
+            for (int Segment = 0; Segment < 4; ++Segment)
+            {
+                FVector A = Start + Heading * (GuideLength * Segment / 4.);
+                FVector B = Start + Heading * (GuideLength * (Segment + 1) / 4.);
+                FVector2D AScreen, BScreen;
+                if (Controller->ProjectWorldLocationToScreen(A, AScreen)
+                    && Controller->ProjectWorldLocationToScreen(B, BScreen))
+                {
+                    FLinearColor SegmentColor = GuideColor;
+                    SegmentColor.A = FMath::Lerp(.22f, .05f, (Segment + .5f) / 4.f);
+                    DrawLine(AScreen.X, AScreen.Y, BScreen.X, BScreen.Y, SegmentColor, 1.5f * Scale);
+                }
+            }
+        }
         // Small brackets show the first collision of the CURRENT bore trajectory,
         // not a straight-line extension of the barrel or an ideal target solution.
         if (Gun.bHasPredictedImpact && Controller->ProjectWorldLocationToScreen(Gun.PredictedImpact, Screen))
@@ -87,6 +124,27 @@ void ANavalTrialHUD::DrawHUD()
             const float Radius = (5 + Index * 2) * Scale;
             DrawLine(Screen.X - Radius, Screen.Y - Radius, Screen.X + Radius, Screen.Y - Radius, Color, 2.f);
             DrawLine(Screen.X - Radius, Screen.Y + Radius, Screen.X + Radius, Screen.Y + Radius, Color, 2.f);
+        }
+    }
+
+    // Far shells fall below a pixel in the 3D view. A small, screen-space
+    // streak keeps a salvo readable without enlarging its collision geometry.
+    if (Controller->bTacticalMode && Controller->PlayerCameraManager)
+    {
+        const FVector CameraLocation = Controller->PlayerCameraManager->GetCameraLocation();
+        for (TActorIterator<ANavalProjectile> It(GetWorld()); It; ++It)
+        {
+            if (It->GetShooter() != Ship || FVector::Dist(CameraLocation, It->GetActorLocation()) < 120000.) continue;
+            FVector2D ShellScreen, BackScreen;
+            if (!Controller->ProjectWorldLocationToScreen(It->GetActorLocation(), ShellScreen)
+                || ShellScreen.X < 0 || ShellScreen.X >= Width || ShellScreen.Y < 0 || ShellScreen.Y >= Height) continue;
+            FVector2D Trail(-1., 0.);
+            if (Controller->ProjectWorldLocationToScreen(It->GetActorLocation() - It->GetFlightVelocity().GetSafeNormal() * 3000., BackScreen))
+                Trail = (BackScreen - ShellScreen).GetSafeNormal();
+            DrawLine(ShellScreen.X, ShellScreen.Y, ShellScreen.X + Trail.X * 12.f * Scale,
+                ShellScreen.Y + Trail.Y * 12.f * Scale, FLinearColor(1.f, .67f, .26f, .72f), 2.f * Scale);
+            DrawRect(FLinearColor(1.f, .93f, .72f, .9f), ShellScreen.X - 1.5f * Scale,
+                ShellScreen.Y - 1.5f * Scale, 3.f * Scale, 3.f * Scale);
         }
     }
 

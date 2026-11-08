@@ -241,10 +241,12 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         // Traverse within the permitted arc, avoiding a shortcut through the superstructure.
         float CurrentFromRest = FMath::FindDeltaAngleDegrees(Mount.RestYaw, State.YawPivot->GetRelativeRotation().Yaw);
         const float TargetFromRest = FMath::Clamp(FromRest, -Mount.TraverseLimit, Mount.TraverseLimit);
-        CurrentFromRest = FMath::FInterpConstantTo(CurrentFromRest, TargetFromRest, Dt, Ship->Definition->TurretDegreesPerSecond);
+        const float Response = FMath::Clamp(TurretResponseMultiplier, .1f, 4.f);
+        CurrentFromRest = FMath::FInterpConstantTo(CurrentFromRest, TargetFromRest, Dt,
+            Ship->Definition->TurretDegreesPerSecond * Response);
         State.YawPivot->SetRelativeRotation(FRotator(0, Mount.RestYaw + CurrentFromRest, 0));
         const float Elevation = FMath::FInterpConstantTo(State.PitchPivot->GetRelativeRotation().Pitch,
-            FMath::Clamp(Desired.Pitch, -1.f, 30.f), Dt, 6.f);
+            FMath::Clamp(Desired.Pitch, -1.f, 30.f), Dt, 6.f * Response);
         State.PitchPivot->SetRelativeRotation(FRotator(Elevation, 0, 0));
         if (bRefreshImpact && Ship->IsPlayerControlled())
             State.bHasPredictedImpact = PredictImpact(Muzzle(Index, 0), State.PitchPivot->GetForwardVector()
@@ -325,7 +327,10 @@ void ANavalProjectile::Launch(ANavalShip* Source, const FVector& InitialVelocity
     Velocity = InitialVelocity;
     Tracer->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")));
     Tracer->SetMaterial(0, LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Naval/M_Tracer.M_Tracer")));
-    Tracer->SetWorldScale3D(FVector(8, .20, .20));
+    // The old eight-metre visual streak bloomed into a large lozenge at
+    // tactical zoom. Keep the physical shell path unchanged; the HUD supplies
+    // the distant screen-space cue.
+    Tracer->SetWorldScale3D(FVector(2.4f, .14f, .14f));
     SetActorRotation(Velocity.Rotation());
     SetLifeSpan(60.f);
 }

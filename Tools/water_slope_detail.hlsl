@@ -21,8 +21,10 @@ float2 Variance=Amplitude*Amplitude*max(0.0,SA+SB-A*A-B*B)
 // material XY axes, so the two diagonal second moments remain valid.
 float2 DMean=0, DVariance=0;
 float Distance=length(View.xyz-P.xyz);
-float2 Far=float2(1-smoothstep(80000.0,240000.0,Distance),
-                  1-smoothstep(15000.0,120000.0,Distance));
+// Keep the asset-derived broad slopes into tactical zoom. The derivative
+// sampling below still filters subpixel detail instead of aliasing it.
+float2 Far=float2(1-smoothstep(160000.0,500000.0,Distance),
+                  1-smoothstep(30000.0,250000.0,Distance));
 [unroll] for(int I=0; I<6; ++I)
 {
     float2 Offset,Velocity;
