@@ -284,7 +284,10 @@ void USpectralOceanComponent::ApplyAppearance(UMaterialInstanceDynamic* Material
     float FoamDebug = 0.f, FoamStyle = 1.f;
     FParse::Value(FCommandLine::Get(), TEXT("FoamDebug="), FoamDebug);
     FParse::Value(FCommandLine::Get(), TEXT("FoamStyle="), FoamStyle);
-    Material->SetScalarParameterValue(TEXT("FoamDebug"), FMath::Clamp(FoamDebug, 0.f, 3.f));
+    Material->SetScalarParameterValue(TEXT("FoamDebug"), FMath::Clamp(FoamDebug, 0.f, 5.f));
+    float FarGroupGain = .5f;
+    FParse::Value(FCommandLine::Get(), TEXT("FarGroupGain="), FarGroupGain);
+    Material->SetScalarParameterValue(TEXT("FarGroupGain"), FMath::Clamp(FarGroupGain, 0.f, 2.f));
     Material->SetScalarParameterValue(TEXT("FoamStyle"), FMath::Clamp(FoamStyle, 0.f, 1.f));
     float FoamTile = 5500.f, FoamStrength = 1.f, FoamNormal = .10f;
     float FoamLow = .28f, FoamHigh = .48f, FoamGain = 1.f;

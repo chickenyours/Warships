@@ -127,8 +127,10 @@ void ANavalPlayerController::SetupInputComponent()
     InputComponent->BindAction(TEXT("Fire"), IE_Pressed, this, &ANavalPlayerController::FireStart);
     InputComponent->BindAction(TEXT("Fire"), IE_Released, this, &ANavalPlayerController::FireEnd);
     InputComponent->BindAction(TEXT("Binocular"), IE_Pressed, this, &ANavalPlayerController::ToggleBinocular);
-    InputComponent->BindAction(TEXT("FreeLook"), IE_Pressed, this, &ANavalPlayerController::FreeLookStart);
-    InputComponent->BindAction(TEXT("FreeLook"), IE_Released, this, &ANavalPlayerController::FreeLookEnd);
+    InputComponent->BindAction(TEXT("GunAimHold"), IE_Pressed, this, &ANavalPlayerController::GunAimStart);
+    InputComponent->BindAction(TEXT("GunAimHold"), IE_Released, this, &ANavalPlayerController::GunAimEnd);
+    InputComponent->BindAction(TEXT("ScopeAimHold"), IE_Pressed, this, &ANavalPlayerController::ScopeAimStart);
+    InputComponent->BindAction(TEXT("ScopeAimHold"), IE_Released, this, &ANavalPlayerController::ScopeAimEnd);
     InputComponent->BindAction(TEXT("Bridge"), IE_Pressed, this, &ANavalPlayerController::ToggleBridge);
     InputComponent->BindAction(TEXT("Target"), IE_Pressed, this, &ANavalPlayerController::SelectTarget);
     InputComponent->BindAction(TEXT("Reset"), IE_Pressed, this, &ANavalPlayerController::ResetTrial);
@@ -138,7 +140,10 @@ void ANavalPlayerController::SetupInputComponent()
     InputComponent->BindAxis(TEXT("MouseY"), this, &ANavalPlayerController::MouseY);
     InputComponent->BindAxis(TEXT("Zoom"), this, &ANavalPlayerController::Zoom);
     InputComponent->BindAxis(TEXT("TacticalCameraYaw"), this, &ANavalPlayerController::TacticalCameraYaw);
+    InputComponent->BindAxis(TEXT("TacticalPanForward"), this, &ANavalPlayerController::TacticalPanForward);
+    InputComponent->BindAxis(TEXT("TacticalPanRight"), this, &ANavalPlayerController::TacticalPanRight);
     InputComponent->BindAction(TEXT("ControlMode"), IE_Pressed, this, &ANavalPlayerController::ToggleControlMode);
+    InputComponent->BindAction(TEXT("TacticalCenter"), IE_Pressed, this, &ANavalPlayerController::TacticalCenter);
     InputComponent->BindAction(TEXT("TacticalGearUp"), IE_Pressed, this, &ANavalPlayerController::TacticalGearUp);
     InputComponent->BindAction(TEXT("TacticalGearDown"), IE_Pressed, this, &ANavalPlayerController::TacticalGearDown);
     InputComponent->BindAction(TEXT("TacticalFire"), IE_Pressed, this, &ANavalPlayerController::TacticalFire);
@@ -148,13 +153,13 @@ void ANavalPlayerController::SetupInputComponent()
     InputComponent->BindAction(TEXT("PitchModifier"), IE_Released, this, &ANavalPlayerController::PitchModifierEnd);
 }
 
-void ANavalPlayerController::GearUp() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(1); }
-void ANavalPlayerController::GearDown() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(-1); }
+void ANavalPlayerController::GearUp() { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(1); }
+void ANavalPlayerController::GearDown() { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(-1); }
 void ANavalPlayerController::Rudder(float Value)
 {
+    if (bTacticalMode) return;
     if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
     {
-        if (bTacticalMode && !FMath::IsNearlyZero(Value)) bNavigationActive = false;
         Ship->Motion->SetRudder(Value);
     }
 }
@@ -248,7 +253,8 @@ void ANavalPlayerController::QuitTrial() { UKismetSystemLibrary::QuitGame(this, 
 void ANavalPlayerController::ToggleBinocular()
 {
     if (bTacticalMode) return;
-    bBinocular = !bBinocular;
+    bBinocularLatched = !bBinocularLatched;
+    bBinocular = bBinocularLatched || bShiftAimHeld;
     bBridge = false;
     if (bBinocular)
     {
@@ -366,6 +372,7 @@ void ANavalPlayerController::PlayerTick(float Dt)
         HeldTrackingDistance = TrackingDistance;
         return;
     }
+    if (!bGunAimRMB && !bShiftAimHeld) return;
     const FVector Origin = Ship->Camera->GetComponentLocation();
     const FVector CameraDirection = Ship->Camera->GetForwardVector();
     const double MaxRange = Ship->Definition->MaxRangeMeters * Ship->Definition->WorldCentimetersPerMeter;
@@ -587,6 +594,13 @@ void ANavalTrialGameMode::StartPlay()
                 CameraPosition = Position + Forward * 11000. + Right * 25000. + FVector(0, 0, 9000);
                 CameraRotation = (Position + FVector(0, 0, 1400) - CameraPosition).Rotation();
                 Camera->GetCameraComponent()->SetFieldOfView(60.f);
+                if (FParse::Param(FCommandLine::Get(), TEXT("FarTacticalView")))
+                {
+                    // Match the maximum tactical arm distance and its default 40 degree depression.
+                    CameraPosition = Position - Forward * 498000. + FVector(0, 0, 418000.);
+                    CameraRotation = (Position - CameraPosition).Rotation();
+                    Camera->GetCameraComponent()->SetFieldOfView(75.f);
+                }
             }
             else if (ViewPhase == 1)
             {

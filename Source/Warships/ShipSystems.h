@@ -155,6 +155,7 @@ public:
     bool PredictImpact(const FVector& Start, const FVector& InitialVelocity, FVector& Impact, float& Seconds, bool& bTerrain) const;
     UPROPERTY(BlueprintReadOnly) FVector AimPoint = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) bool bValidSolution = false;
+    bool bAimEnabled = true;
     UPROPERTY(BlueprintReadOnly) float FlightTime = 0.f;
     // Multiplies the authored mount rates without changing the ship data asset.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Gunnery|Handling", meta=(ClampMin="0.1", ClampMax="4.0"))
@@ -162,6 +163,7 @@ public:
     UPROPERTY() TArray<FNavalGunState> Guns;
     bool bFiring = false;
 private:
+    bool bWasAimEnabled = true;
     FVector LastSolvedAim = FVector::ZeroVector;
     float RippleCountdown = 0.f;
     double FireRequestExpiry = -1.;
@@ -242,6 +244,9 @@ private:
     void TacticalGearDown();
     void TacticalFire();
     void TacticalCameraYaw(float Value);
+    void TacticalPanForward(float Value);
+    void TacticalPanRight(float Value);
+    void TacticalCenter();
     void TacticalNavigate();
     void TacticalAim();
     void PitchModifierStart();
@@ -261,6 +266,10 @@ private:
     void FireStart();
     void FireEnd();
     void ToggleBinocular();
+    void GunAimStart();
+    void GunAimEnd();
+    void ScopeAimStart();
+    void ScopeAimEnd();
     void FreeLookStart();
     void FreeLookEnd();
     void ToggleBridge();
@@ -275,8 +284,13 @@ private:
     float TacticalPitch = -40.f;
     float TacticalYaw = 35.f;
     float TacticalYawInput = 0.f;
+    float TacticalForwardInput = 0.f;
+    float TacticalRightInput = 0.f;
     FVector TacticalPan = FVector::ZeroVector;
     bool bPitchModifier = false;
+    bool bGunAimRMB = false;
+    bool bShiftAimHeld = false;
+    bool bBinocularLatched = false;
     float HeldAimYaw = 0.f;
     float HeldAimPitch = -40.f;
     float LeadSolveCountdown = 0.f;

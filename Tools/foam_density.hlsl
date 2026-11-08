@@ -35,7 +35,9 @@ Source=saturate(Source*saturate(2.0*(High.g-(.3+.5*saturate(.25*J)))));
 // long-wave slope distortion deforms detail continuously without a birth clock.
 const float2 Axis=float2(.9063078,.4226183);
 const float2 Cross=float2(-Axis.y,Axis.x);
-float2 DetailP=P.xy+(G0.xy+G1.xy)*45.0;
+float2 PatchUV=float2(P.x*.91-P.y*.41,P.x*.41+P.y*.91)/26000.0+float2(.17,.63);
+float2 Patch=Texture2DSampleGrad(LowMap,Grad0Sampler,PatchUV,ddx(PatchUV),ddy(PatchUV)).rg;
+float2 DetailP=P.xy+(G0.xy+G1.xy)*45.0+(Patch-.5)*850.0;
 float2 UV=float2(dot(DetailP,Axis),dot(DetailP,Cross))/max(100.0,Detail.x);
 float2 UX=ddx(UV), UY=ddy(UV);
 float2 FineUV=UV*1.7;
@@ -51,7 +53,9 @@ float Layered=1.0-(1.0-FineCover)*(1.0-BroadCover*.28);
 // Preserve dim translucent films around the brighter membranes, not only edges.
 float FilmBody=saturate(Density*(Fine*5.5+1.8)-.85)*.10;
 Layered=saturate(Layered+FilmBody);
-float Sea=saturate(lerp(Source,Layered,saturate(Style))*Detail.y);
+// Broad, rotated patches break the repeated film tile and leave open water.
+float PatchGate=lerp(.38,1.0,smoothstep(.32,.78,Patch.x*.7+Patch.y*.3));
+float Sea=saturate(lerp(Source,Layered,saturate(Style))*Detail.y*PatchGate);
 float Distance=length(View.xyz-P.xyz);
 float FarFade=1.0-smoothstep(180000.0,650000.0,Distance);
 Sea*=Profile.w*FarFade;

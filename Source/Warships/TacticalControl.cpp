@@ -9,6 +9,10 @@
 void ANavalPlayerController::ApplyControlMode()
 {
     bShowMouseCursor = bTacticalMode;
+    bGunAimRMB = false;
+    bShiftAimHeld = false;
+    bBinocularLatched = false;
+    bBinocular = false;
     if (bTacticalMode)
     {
         FInputModeGameAndUI Mode;
@@ -23,16 +27,21 @@ void ANavalPlayerController::ApplyControlMode()
     else
     {
         SetInputMode(FInputModeGameOnly());
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (Width > 0 && Height > 0) SetMouseLocation(Width / 2, Height / 2);
         bPitchModifier = false;
         bNavigationActive = false;
         bNavigationBraking = false;
         TacticalPan = FVector::ZeroVector;
     }
     TacticalYawInput = 0.f;
+    TacticalForwardInput = TacticalRightInput = 0.f;
     if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
     {
         Ship->FireControl->bFiring = false;
         Ship->FireControl->CancelPendingFire();
+        Ship->FireControl->bAimEnabled = bTacticalMode;
         Ship->Motion->SetRudder(0.f);
         Ship->Motion->LockedRudder = 0.f;
     }
@@ -62,6 +71,57 @@ void ANavalPlayerController::TacticalFire()
 void ANavalPlayerController::TacticalCameraYaw(float Value)
 {
     TacticalYawInput = bTacticalMode ? FMath::Clamp(Value, -1.f, 1.f) : 0.f;
+}
+void ANavalPlayerController::TacticalPanForward(float Value)
+{
+    TacticalForwardInput = bTacticalMode ? FMath::Clamp(Value, -1.f, 1.f) : 0.f;
+}
+void ANavalPlayerController::TacticalPanRight(float Value)
+{
+    TacticalRightInput = bTacticalMode ? FMath::Clamp(Value, -1.f, 1.f) : 0.f;
+}
+void ANavalPlayerController::TacticalCenter()
+{
+    if (!bTacticalMode) return;
+    TacticalPan = FVector::ZeroVector;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->CameraArm->TargetOffset = FVector::ZeroVector;
+    int32 Width = 0, Height = 0;
+    GetViewportSize(Width, Height);
+    if (Width > 0 && Height > 0) SetMouseLocation(Width / 2, Height / 2);
+}
+void ANavalPlayerController::GunAimStart()
+{
+    if (bTacticalMode) return;
+    bGunAimRMB = true;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = true;
+}
+void ANavalPlayerController::GunAimEnd()
+{
+    if (bTacticalMode) return;
+    bGunAimRMB = false;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = bShiftAimHeld;
+}
+void ANavalPlayerController::ScopeAimStart()
+{
+    if (bTacticalMode) return;
+    bShiftAimHeld = true;
+    if (!bBinocular)
+    {
+        SavedPitch = ViewPitch;
+        if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
+            ViewPitch = (Ship->FireControl->AimPoint - Ship->GetActorLocation() - FVector(0, 0, 2400)).Rotation().Pitch;
+    }
+    bBinocular = true;
+    bBridge = false;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = true;
+}
+void ANavalPlayerController::ScopeAimEnd()
+{
+    if (bTacticalMode) return;
+    bShiftAimHeld = false;
+    bBinocular = bBinocularLatched;
+    if (!bBinocular) ViewPitch = SavedPitch;
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->bAimEnabled = bGunAimRMB;
 }
 
 bool ANavalPlayerController::CursorWorldPoint(FVector& Point, ANavalShip*& HitShip) const
@@ -158,18 +218,19 @@ void ANavalPlayerController::UpdateTacticalCamera(float Dt, ANavalShip& Ship)
     int Width = 0, Height = 0;
     GetViewportSize(Width, Height);
     float X = 0.f, Y = 0.f;
+    float Horizontal = 0.f, Vertical = 0.f;
     if (Width > 0 && Height > 0 && GetMousePosition(X, Y))
     {
         constexpr float Edge = 28.f;
-        const float Horizontal = X < Edge ? -1.f : X > Width - Edge ? 1.f : 0.f;
-        const float Vertical = Y < Edge ? 1.f : Y > Height - Edge ? -1.f : 0.f;
-        const FRotator FlatView(0, TacticalYaw, 0);
-        const FVector Pan = (FlatView.RotateVector(FVector::RightVector) * Horizontal
-            + FlatView.Vector() * Vertical).GetClampedToMaxSize(1.f);
-        TacticalPan += Pan * (TacticalDistance * .7f) * FMath::Min(Dt, .1f);
+        Horizontal = X < Edge ? -1.f : X > Width - Edge ? 1.f : 0.f;
+        Vertical = Y < Edge ? 1.f : Y > Height - Edge ? -1.f : 0.f;
     }
+    const FRotator FlatView(0, TacticalYaw, 0);
+    const FVector Pan = (FlatView.RotateVector(FVector::RightVector) * (Horizontal + TacticalRightInput)
+        + FlatView.Vector() * (Vertical + TacticalForwardInput)).GetClampedToMaxSize(1.f);
+    TacticalPan += Pan * (TacticalDistance * .7f) * FMath::Min(Dt, .1f);
     Ship.CameraArm->TargetArmLength = FMath::FInterpTo(Ship.CameraArm->TargetArmLength, TacticalDistance, Dt, 5.f);
-    Ship.CameraArm->SetRelativeLocation(FVector(0, 0, 2000));
+    Ship.CameraArm->SetRelativeLocation(FVector::ZeroVector);
     Ship.CameraArm->SetWorldRotation(FRotator(TacticalPitch, TacticalYaw, 0));
     Ship.CameraArm->TargetOffset = TacticalPan;
     Ship.HullVisual->SetOwnerNoSee(false);

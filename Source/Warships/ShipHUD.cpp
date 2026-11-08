@@ -185,17 +185,19 @@ void ANavalTrialHUD::DrawHUD()
         const FNavalGunState& Gun = Ship->FireControl->Guns[Index];
         const float X = CenterX + (Index - 1) * 84 * Scale - 36 * Scale;
         const float Y = Height - 102 * Scale;
-        const FLinearColor Color = !Gun.bCanBear ? Red : Gun.ReloadRemaining > 0 || !Gun.bAligned ? Gold : Cyan;
+        const FLinearColor Color = !Ship->FireControl->bAimEnabled ? Gold
+            : !Gun.bCanBear ? Red : Gun.ReloadRemaining > 0 || !Gun.bAligned ? Gold : Cyan;
         DrawRect(Panel, X, Y, 72 * Scale, 52 * Scale);
         Label(FString::Printf(TEXT("%c  x2"), 'A' + Index), X + 9 * Scale, Y + 6 * Scale, Color);
-        Label(!Gun.bTrajectoryValid ? TEXT("RANGE") : !Gun.bCanBear ? TEXT("ARC")
+        Label(!Ship->FireControl->bAimEnabled ? TEXT("HOLD AIM")
+            : !Gun.bTrajectoryValid ? TEXT("RANGE") : !Gun.bCanBear ? TEXT("ARC")
             : Gun.ReloadRemaining > 0 ? FString::Printf(TEXT("%.1fs"), Gun.ReloadRemaining)
             : !Gun.bAligned ? TEXT("TURN") : Gun.bImpactOnTerrain ? TEXT("READY LAND") : TEXT("READY"),
             X + 9 * Scale, Y + 27 * Scale, Color, .8f);
     }
     Label(Controller->bTacticalMode
-        ? TEXT("RMB course  F/V engine  A/D rudder  Q/E camera  LMB aim  SPACE fire  Edge pan  Wheel range  Shift+Wheel angle  M sight")
-        : TEXT("W/S gear  A/D rudder  Q/E hold  LMB fire  Shift scope  Wheel zoom  X lock  RMB look  V bridge  M tactical"),
+        ? TEXT("WASD/edge pan  G center ship  Q/E camera  RMB course  F/V engine  LMB aim  SPACE fire  Wheel range  Shift+Wheel angle  M sight")
+        : TEXT("W/S gear  A/D rudder  Q/E hold  Hold RMB/Shift to aim  LMB fire  B scope  Wheel zoom  X lock  V bridge  M tactical"),
         25 * Scale, Height - 20 * Scale, White, .68f);
 
     // North-up local chart, matching world geometry in metres.

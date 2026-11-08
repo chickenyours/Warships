@@ -223,15 +223,21 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
     Super::TickComponent(Dt, TickType, Function);
     ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
     if (!Ship || !Ship->Definition || Ship->Damage->bSinking) return;
-    if (FVector::DistSquared(AimPoint, LastSolvedAim) > FMath::Square(1000.))
+    if (bAimEnabled && !bWasAimEnabled)
+        for (FNavalGunState& Gun : Guns) Gun.SolveCountdown = 0.f;
+    bWasAimEnabled = bAimEnabled;
+    if (bAimEnabled && FVector::DistSquared(AimPoint, LastSolvedAim) > FMath::Square(1000.))
     {
         LastSolvedAim = AimPoint;
         for (int32 Index = 0; Index < Guns.Num(); ++Index)
             Guns[Index].SolveCountdown = FMath::Min(Guns[Index].SolveCountdown,
                 Index * (.05f / FMath::Max(1, Guns.Num())));
     }
-    bValidSolution = false;
-    FlightTime = 0.f;
+    if (bAimEnabled)
+    {
+        bValidSolution = false;
+        FlightTime = 0.f;
+    }
     auto UpdateImpactDisplay = [Dt](FNavalGunState& State, bool bHadImpact)
     {
         if (!State.bHasPredictedImpact) return;
@@ -244,12 +250,22 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         FNavalGunState& State = Guns[Index];
         const FNavalMount& Mount = Ship->Definition->Mounts[Index];
         State.ReloadRemaining = FMath::Max(0.f, State.ReloadRemaining - Dt);
-        State.SolveCountdown -= Dt;
-        const bool bRefreshSolution = State.SolveCountdown <= 0.f;
-        if (bRefreshSolution) State.SolveCountdown = .05f;
         State.ImpactCountdown -= Dt;
         const bool bRefreshImpact = State.ImpactCountdown <= 0.f;
         if (bRefreshImpact) State.ImpactCountdown = .125f;
+        if (!bAimEnabled)
+        {
+            const bool bHadImpact = State.bHasPredictedImpact;
+            if (bRefreshImpact && Ship->IsPlayerControlled())
+                State.bHasPredictedImpact = PredictImpact(Muzzle(Index, 0), State.PitchPivot->GetForwardVector()
+                    * Ship->Definition->MuzzleSpeedMeters * Ship->Definition->WorldCentimetersPerMeter,
+                    State.PredictedImpact, State.ImpactFlightSeconds, State.bImpactOnTerrain);
+            UpdateImpactDisplay(State, bHadImpact);
+            continue;
+        }
+        State.SolveCountdown -= Dt;
+        const bool bRefreshSolution = State.SolveCountdown <= 0.f;
+        if (bRefreshSolution) State.SolveCountdown = .05f;
         if (bRefreshSolution)
         {
             // Solve against the intended muzzle, rather than the muzzle while

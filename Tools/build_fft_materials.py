@@ -182,8 +182,8 @@ float4 G1 = Texture2DSampleGrad(Grad1, Grad1Sampler, P.xy/L.y+TexelCenter, DX/L.
 float4 G2 = Texture2DSampleGrad(Grad2, Grad2Sampler, P.xy/L.z+TexelCenter, DX/L.z, DY/L.z);
 // Preserve the slope of resolved short waves. SampleGrad already integrates
 // high frequencies over each pixel before the distance fade takes effect.
-float Distant = smoothstep(30000.0,160000.0,length(P.xyz-View.xyz));
-float2 Weights = lerp(float2(1.0,1.0),float2(.93,.62),Distant);
+float Distant = smoothstep(120000.0,600000.0,length(P.xyz-View.xyz));
+float2 Weights = lerp(float2(1.0,1.0),float2(.96,.82),Distant);
 return float4(G0.xy+G1.xy*Weights.x+G2.xy*Weights.y,
               G0.z+G1.z+G2.z,min(G0.w,min(G1.w,G2.w)));
 """, inputs, FLOAT4)
@@ -217,7 +217,9 @@ def add_source_reflection(mat, nodes, slopes, normal, foam, probe, zero):
 float3 V=normalize(View.xyz-P.xyz);
 float Height=abs(View.z)/1500.0;
 float Distance=length(View.xyz-P.xyz)/1500.0;
-float H=saturate(Height/300.0-.1);
+// The UE tactical camera can reach 6.5 km. Keep resolved FFT facets visible
+// there; the original high-camera flattening ramp reaches its limit too early.
+float H=saturate(Height/700.0-.05);
 float D=saturate((Distance-1.0)/299.0);
 float2 ViewSquared=V.xy*V.xy;
 float2 Second=Slope.zw;
@@ -299,14 +301,21 @@ if (NL>0.0)
 }
 float3 Sun=saturate(SunIlluminance.rgb/SunReferenceLux)*SolarColor.r;
 Spec*=1-CaptureCoverage*CaptureMix;
-return float4((Environment+Sun*Spec)*F*(1-Foam)*RadianceUnits,F);
+// A low-angle water view reflects little sky. Its deep-water in-scattering
+// still receives diffuse daylight, even where the seabed is beyond the depth
+// buffer. Use the preset turbidity hue rather than a view-independent fill.
+float3 Body=Turbid.rgb*float3(.90,.72,.58)*Turbid.a*BodyGain*(.70+.30*Sun.r);
+return float4(((Environment+Sun*Spec)*F+Body*(1-F))*(1-Foam)*RadianceUnits,F);
 """, {"P": nodes["P"], "View": nodes["View"], "Slope": slopes, "N": normal,
         "Lengths": nodes["Lengths"], "Grad0": nodes["Grad0"],
-        "Foam": foam, "Probe": texture_object(mat, "SourceReflectionProbe", probe),
+        "Foam": foam,
+        "Probe": texture_object(mat, "SourceReflectionProbe", probe),
         "SunVector": vector(mat, "SourceSunVector", (-.58,-.53,.62,0)),
         "SunIlluminance": solar_illuminance,
         "SolarColor": vector(mat, "SourceSolarColor", (3,3,3,1)),
         "Optics": packed_parameter(mat, "SourceWaterOptics", (.71,.25,.707,0)),
+        "Turbid": packed_parameter(mat, "SourceTurbidity", (0,.272,.6538,.7)),
+        "BodyGain": scalar(mat, "WaterBodyGain", .28),
         "Planar": texture_object(mat, "PlanarReflectionRT", zero),
         "CaptureOrigin": vector(mat, "PlanarCaptureOrigin", (0,0,0,0)),
         "CaptureForward": vector(mat, "PlanarCaptureForward", (1,0,0,0)),
@@ -425,15 +434,15 @@ if (all(UV>=0) && all(UV<=1))
 return normalize(float3(-G.xy+Local+Foam.yz,1));
 """, {"G": slopes, "Foam": foam_state, "P": nodes["P"], **local_water}, FLOAT3)
     property_link(normal, unreal.MaterialProperty.MP_NORMAL)
-    tint = vector(mat, "WaterSurfaceTint", (.003, .019, .027, 1))
+    tint = vector(mat, "WaterSurfaceTint", (.005, .027, .039, 1))
     foam_tint = vector(mat, "FoamTint", (.30, .39, .42, 1))
     color = custom(mat, "return Debug>.5 ? 0.0 : lerp(Tint.rgb,FoamTint.rgb,F);",
                    {"Tint": tint, "FoamTint": foam_tint, "F": foam, "Debug": debug}, FLOAT3)
     property_link(color, unreal.MaterialProperty.MP_BASE_COLOR)
     roughness = custom(mat, """
 float Distant = smoothstep(80000.0,400000.0,length(P.xyz-View.xyz));
-return lerp(clamp(Roughness+Distant*.015+min(.035,length(fwidth(N))*.13),.08,.3),.78,saturate(F*1.6));
-""", {"Roughness": scalar(mat, "WaterRoughness", .105), "F": foam, "N": normal,
+return lerp(clamp(Roughness+Distant*.015+min(.035,length(fwidth(N))*.13),.11,.32),.78,saturate(F*1.6));
+""", {"Roughness": scalar(mat, "WaterRoughness", .14), "F": foam, "N": normal,
         "P": nodes["P"], "View": nodes["View"]}, FLOAT1)
     property_link(roughness, unreal.MaterialProperty.MP_ROUGHNESS)
     property_link(constant(mat, 0), unreal.MaterialProperty.MP_METALLIC)
@@ -443,12 +452,27 @@ return lerp(clamp(Roughness+Distant*.015+min(.035,length(fwidth(N))*.13),.08,.3)
     opacity = custom(mat, "return Debug>.5 ? 1.0 : lerp(Optics.a,.93,F);", {"F": foam, "Optics": reflectance, "Debug": debug}, FLOAT1)
     property_link(opacity, unreal.MaterialProperty.MP_OPACITY)
     diagnostic = custom(mat, """
-if (Debug<.5) return Optics.rgb;
+if (Debug<.5)
+{
+    // At map-scale zoom the FFT mean slope has been filtered to zero. The
+    // source foam-history field retains broader wave groups at that footprint.
+    float Far=smoothstep(100000.0,350000.0,length(View.xyz-P.xyz));
+    // The three-band history median is about .22 in Harbor. Preserve its
+    // measured spread rather than saturating it to one at tactical distance.
+    float Group=clamp((State.w-.22)/.08,-1.0,1.0);
+    return Optics.rgb+Far*Group*float3(120.0,170.0,210.0)*FarGroupGain;
+}
 if (Debug<1.5) return saturate(State.www)*9409.0;
 if (Debug<2.5) return .17*smoothstep(Ramp.x,Ramp.y,State.www*Ramp.z)*9409.0;
-return State.xxx*9409.0;
+if (Debug<3.5) return State.xxx*9409.0;
+if (Debug<4.5) return float3(abs(Gradient.xy)*12.0,0);
+return float3(smoothstep(100000.0,350000.0,length(View.xyz-P.xyz)),
+              saturate(State.w*9409.0),0);
 """, {"Optics": reflectance, "State": foam_state, "Debug": debug,
-        "Profile": foam_inputs["Profile"], "Ramp": foam_inputs["Ramp"]}, FLOAT3)
+        "P": nodes["P"], "View": nodes["View"],
+        "FarGroupGain": scalar(mat, "FarGroupGain", .5),
+        "Profile": foam_inputs["Profile"], "Ramp": foam_inputs["Ramp"],
+        "Gradient": slopes}, FLOAT3)
     property_link(diagnostic, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     water = expression(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput)
     # Native 0x14026d8c0 computes -ln(.01) * transparency / RGB distance.

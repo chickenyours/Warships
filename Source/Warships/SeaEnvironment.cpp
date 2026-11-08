@@ -340,10 +340,11 @@ void ASeaEnvironment::BuildLighting()
         Sky->GetLightComponent()->SetRealTimeCaptureEnabled(true);
     }
     AExponentialHeightFog* Fog = GetWorld()->SpawnActor<AExponentialHeightFog>();
-    Fog->GetComponent()->SetFogDensity(.003f);
+    Fog->GetComponent()->SetFogDensity(.0007f);
     Fog->GetComponent()->SetFogHeightFalloff(.08f);
     Fog->GetComponent()->SetFogInscatteringColor(FLinearColor(.48f, .64f, .72f));
-    Fog->GetComponent()->SetStartDistance(45000.f);
+    Fog->GetComponent()->SetStartDistance(120000.f);
+    Fog->GetComponent()->SetFogMaxOpacity(.45f);
     APostProcessVolume* Post = GetWorld()->SpawnActor<APostProcessVolume>();
     Post->bUnbound = true;
     Post->Settings.bOverride_AutoExposureMinBrightness = true;

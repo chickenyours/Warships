@@ -103,22 +103,26 @@ def write_harbor_profile(source):
     """Explicit visual adaptation; leave the recovered Dock values reproducible."""
     profile = write_profile("DA_HarborWater", "Dock", "Default", source)
     bands = list(profile.get_editor_property("bands"))
-    # Harbor appearance adaptation: reduce long-wave energy and avoid short,
-    # commensurate FFT domains. This changes displacement and buoyancy together.
-    for band, gain, patch in zip(bands, (.85, 1.10, 1.15), (431.,47.,7.)):
+    # Favor slower rolling swell over the small, rapidly changing bands. Keep
+    # the FFT displacement and CPU buoyancy on the same adjusted spectrum.
+    for band, gain, patch in zip(bands, (2.4, .80, .70), (431.,47.,7.)):
         band.set_editor_property("patch_length", patch)
         band.set_editor_property("amplitude", band.get_editor_property("amplitude") * gain)
-    bands[0].set_editor_property("choppiness", 1.30)
+    bands[0].set_editor_property("choppiness", 1.10)
     profile.set_editor_property("bands", bands)
     large = profile.get_editor_property("large_wave")
-    large.set_editor_property("amplitude", large.get_editor_property("amplitude") * .70)
+    large.set_editor_property("amplitude", large.get_editor_property("amplitude") * 1.0)
     profile.set_editor_property("large_wave", large)
-    profile.set_editor_property("wave_time_scale", .86)
+    profile.set_editor_property("wave_time_scale", .72)
+    profile.set_editor_property("foam_coverage", profile.get_editor_property("foam_coverage") * .85)
+    foam_surface = profile.get_editor_property("foam_surface")
+    profile.set_editor_property("foam_surface", unreal.LinearColor(
+        foam_surface.r, foam_surface.g, foam_surface.b, foam_surface.a * .90))
     profile.set_editor_property("foam_filaments", unreal.LinearColor(14., .64, .20, .90))
     profile.set_editor_property("wind_ripple_strength", .30)
     if not ASSETS.save_loaded_asset(profile):
         raise RuntimeError("Could not save DA_HarborWater")
-    unreal.log("WARSHIPS_FINE_HARBOR_READY patches=431/47/7 time_scale=.86")
+    unreal.log("WARSHIPS_FINE_HARBOR_READY patches=431/47/7 time_scale=.72 swell_gain=2.4 foam_coverage=.85x")
 
 
 def main():

@@ -23,8 +23,8 @@ float2 DMean=0, DVariance=0;
 float Distance=length(View.xyz-P.xyz);
 // Keep the asset-derived broad slopes into tactical zoom. The derivative
 // sampling below still filters subpixel detail instead of aliasing it.
-float2 Far=float2(1-smoothstep(160000.0,500000.0,Distance),
-                  1-smoothstep(30000.0,250000.0,Distance));
+float2 Far=float2(1-smoothstep(300000.0,800000.0,Distance),
+                  1-smoothstep(100000.0,650000.0,Distance));
 [unroll] for(int I=0; I<6; ++I)
 {
     float2 Offset,Velocity;
