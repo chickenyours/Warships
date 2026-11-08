@@ -137,6 +137,7 @@ void ANavalPlayerController::SetupInputComponent()
     InputComponent->BindAxis(TEXT("MouseX"), this, &ANavalPlayerController::MouseX);
     InputComponent->BindAxis(TEXT("MouseY"), this, &ANavalPlayerController::MouseY);
     InputComponent->BindAxis(TEXT("Zoom"), this, &ANavalPlayerController::Zoom);
+    InputComponent->BindAxis(TEXT("TacticalCameraYaw"), this, &ANavalPlayerController::TacticalCameraYaw);
     InputComponent->BindAction(TEXT("ControlMode"), IE_Pressed, this, &ANavalPlayerController::ToggleControlMode);
     InputComponent->BindAction(TEXT("TacticalGearUp"), IE_Pressed, this, &ANavalPlayerController::TacticalGearUp);
     InputComponent->BindAction(TEXT("TacticalGearDown"), IE_Pressed, this, &ANavalPlayerController::TacticalGearDown);
@@ -149,9 +150,16 @@ void ANavalPlayerController::SetupInputComponent()
 
 void ANavalPlayerController::GearUp() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(1); }
 void ANavalPlayerController::GearDown() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->ChangeGear(-1); }
-void ANavalPlayerController::Rudder(float Value) { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->SetRudder(Value); }
-void ANavalPlayerController::LockPort() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) { if (bTacticalMode) { bNavigationActive = false; Ship->Motion->SetRudder(0.f); } Ship->Motion->LockRudder(-1); } }
-void ANavalPlayerController::LockStarboard() { if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) { if (bTacticalMode) { bNavigationActive = false; Ship->Motion->SetRudder(0.f); } Ship->Motion->LockRudder(1); } }
+void ANavalPlayerController::Rudder(float Value)
+{
+    if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
+    {
+        if (bTacticalMode && !FMath::IsNearlyZero(Value)) bNavigationActive = false;
+        Ship->Motion->SetRudder(Value);
+    }
+}
+void ANavalPlayerController::LockPort() { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->LockRudder(-1); }
+void ANavalPlayerController::LockStarboard() { if (!bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->Motion->LockRudder(1); }
 float ANavalPlayerController::GetScopeMagnification() const
 {
     // Observed snake_tail camera zoom states; UE horizontal-FOV conversion is ours.

@@ -135,8 +135,10 @@ class WARSHIPS_API UShipFireControlComponent : public UActorComponent
 public:
     UShipFireControlComponent();
     virtual void TickComponent(float Dt, ELevelTick TickType, FActorComponentTickFunction* Function) override;
-    int FireSalvo(int MaxMounts = MAX_int32);
-    void RequestFire(bool bFullSalvo);
+    int FireSalvo(int MaxMounts = MAX_int32, TArray<uint8>* PendingMounts = nullptr);
+    void RequestFire(bool bFullSalvo, bool bQueueUntilReady = false);
+    void CancelPendingFire();
+    bool HasQueuedFire() const { return PendingSalvoMounts.Contains(uint8(1)); }
     void BuildMounts();
     FVector Muzzle(int Mount, int Barrel) const;
     static bool SolveTrajectory(const FVector& DeltaCm, const UShipDefinition& Definition, FVector& Velocity, float& FlightSeconds);
@@ -158,6 +160,8 @@ private:
     double FireRequestExpiry = -1.;
     int RequestedMounts = 0;
     int NextMount = 0;
+    TArray<uint8> PendingSalvoMounts;
+    FVector PendingAimPoint = FVector::ZeroVector;
 };
 
 UCLASS()
@@ -230,6 +234,7 @@ private:
     void TacticalGearUp();
     void TacticalGearDown();
     void TacticalFire();
+    void TacticalCameraYaw(float Value);
     void TacticalNavigate();
     void TacticalAim();
     void PitchModifierStart();
@@ -262,6 +267,7 @@ private:
     float TacticalDistance = 160000.f;
     float TacticalPitch = -40.f;
     float TacticalYaw = 35.f;
+    float TacticalYawInput = 0.f;
     FVector TacticalPan = FVector::ZeroVector;
     bool bPitchModifier = false;
     float HeldAimYaw = 0.f;

@@ -51,6 +51,8 @@ namespace
         FVector OldCameraForward = FVector::ForwardVector;
         FVector BeforeMoveShip = FVector::ZeroVector;
         double ExpectedMouseYaw = 0.;
+        double OldTacticalYaw = 0.;
+        float OldLockedRudder = 0.f;
     };
 
     void Send(FNavalInputState& State, const FKey& Key, EInputEvent Event, float Amount)
@@ -243,6 +245,55 @@ namespace
             [](FNavalInputState& S) { return ExpectNear(TEXT("tactical gear"), S.Ship->Motion->Gear, 1); });
         Add(State, TEXT("V reduces tactical engine order"), [](FNavalInputState& S) { Tap(S, EKeys::V); },
             [](FNavalInputState& S) { return ExpectNear(TEXT("tactical gear"), S.Ship->Motion->Gear, 0); });
+        Add(State, TEXT("Q orbits tactical camera without steering"), [](FNavalInputState& S)
+        {
+            S.OldTacticalYaw = S.Ship->CameraArm->GetComponentRotation().Yaw;
+            S.OldLockedRudder = S.Ship->Motion->LockedRudder;
+            Send(S, EKeys::Q, IE_Pressed, 1.f);
+        }, [](FNavalInputState& S)
+        {
+            Send(S, EKeys::Q, IE_Released, 0.f);
+            const double Turn = FMath::FindDeltaAngleDegrees(S.OldTacticalYaw, S.Ship->CameraArm->GetComponentRotation().Yaw);
+            if (Turn >= -2.) return FString::Printf(TEXT("Q camera turn %.3f degrees"), Turn);
+            return ExpectNear(TEXT("Q leaves helm unchanged"), S.Ship->Motion->LockedRudder, S.OldLockedRudder);
+        }, .2);
+        Add(State, TEXT("E orbits tactical camera without steering"), [](FNavalInputState& S)
+        {
+            S.OldTacticalYaw = S.Ship->CameraArm->GetComponentRotation().Yaw;
+            S.OldLockedRudder = S.Ship->Motion->LockedRudder;
+            Send(S, EKeys::E, IE_Pressed, 1.f);
+        }, [](FNavalInputState& S)
+        {
+            Send(S, EKeys::E, IE_Released, 0.f);
+            const double Turn = FMath::FindDeltaAngleDegrees(S.OldTacticalYaw, S.Ship->CameraArm->GetComponentRotation().Yaw);
+            if (Turn <= 2.) return FString::Printf(TEXT("E camera turn %.3f degrees"), Turn);
+            return ExpectNear(TEXT("E leaves helm unchanged"), S.Ship->Motion->LockedRudder, S.OldLockedRudder);
+        }, .2);
+        Add(State, TEXT("space keeps tactical salvo while mounts traverse"), [](FNavalInputState& S)
+        {
+            S.Ship->FireControl->CancelPendingFire();
+            S.Ship->FireControl->AimPoint = S.Target->GetActorLocation() + FVector(0, 0, 200);
+            for (FNavalGunState& Gun : S.Ship->FireControl->Guns)
+            {
+                Gun.ReloadRemaining = 0.f;
+                Gun.bAligned = false;
+                Gun.YawPivot->SetRelativeRotation(FRotator(0, Gun.YawPivot->GetRelativeRotation().Yaw + 15.f, 0));
+            }
+            Tap(S, EKeys::SpaceBar);
+        }, [](FNavalInputState& S)
+        {
+            return S.Ship->FireControl->HasQueuedFire() ? FString() : FString(TEXT("salvo request expired during traverse"));
+        }, .35);
+        Add(State, TEXT("queued tactical salvo fires after alignment"), [](FNavalInputState&) {},
+            [](FNavalInputState& S)
+            {
+                int Reloading = 0;
+                for (const FNavalGunState& Gun : S.Ship->FireControl->Guns)
+                    if (Gun.ReloadRemaining > 0.f) ++Reloading;
+                const FString Error = Reloading > 0 ? FString() : FString(TEXT("no mount fired after reaching aim"));
+                S.Ship->FireControl->CancelPendingFire();
+                return Error;
+            }, 2.5);
         Add(State, TEXT("M restores sight mode"), [](FNavalInputState& S) { Tap(S, EKeys::M); },
             [](FNavalInputState& S) { return !S.Controller->bTacticalMode ? FString() : FString(TEXT("M did not restore sight mode")); }, .15);
     }

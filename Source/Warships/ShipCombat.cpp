@@ -188,11 +188,31 @@ bool UShipFireControlComponent::PredictImpact(const FVector& Start, const FVecto
     return false;
 }
 
-void UShipFireControlComponent::RequestFire(bool bFullSalvo)
+void UShipFireControlComponent::RequestFire(bool bFullSalvo, bool bQueueUntilReady)
 {
-    // A bounded request survives a press/release pair between component ticks.
+    if (bQueueUntilReady && !Guns.IsEmpty())
+    {
+        // A tactical click orders one shot per mount. Each mount waits for its
+        // own traverse/reload, and a new aim order explicitly cancels the queue.
+        PendingSalvoMounts.Init(1, Guns.Num());
+        PendingAimPoint = AimPoint;
+        RequestedMounts = 0;
+        const ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
+        FireRequestExpiry = GetWorld()->GetTimeSeconds()
+            + FMath::Max(35.f, Ship && Ship->Definition ? Ship->Definition->ReloadSeconds + 4.f : 35.f);
+        return;
+    }
+    PendingSalvoMounts.Reset();
+    // The original sight-mode press/release grace remains short.
     RequestedMounts = bFullSalvo ? MAX_int32 : 1;
     FireRequestExpiry = GetWorld()->GetTimeSeconds() + .2;
+}
+
+void UShipFireControlComponent::CancelPendingFire()
+{
+    PendingSalvoMounts.Reset();
+    RequestedMounts = 0;
+    FireRequestExpiry = -1.;
 }
 
 void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FActorComponentTickFunction* Function)
@@ -201,7 +221,8 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
     ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
     if (!Ship || !Ship->Definition || Ship->Damage->bSinking) return;
     SolveCountdown -= Dt;
-    const bool bRefreshSolution = SolveCountdown <= 0.f;
+    const bool bRefreshSolution = SolveCountdown <= 0.f
+        || FVector::DistSquared(AimPoint, LastSolvedAim) > FMath::Square(1000.);
     if (bRefreshSolution)
     {
         SolveCountdown = .05f;
@@ -219,10 +240,26 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         State.ReloadRemaining = FMath::Max(0.f, State.ReloadRemaining - Dt);
         if (bRefreshSolution)
         {
-            const FVector MuzzleCenter = (Muzzle(Index, 0) + Muzzle(Index, 1)) * .5;
-            State.bTrajectoryValid = SolveTrajectory(AimPoint - MuzzleCenter, *Ship->Definition,
-                State.LaunchVelocity, State.FlightSeconds);
+            // Solve against the intended muzzle, rather than the muzzle while
+            // the mount is turning. The latter makes the target chase the gun.
+            const FVector Pivot = State.PitchPivot->GetComponentLocation();
+            FVector InitialVelocity;
+            float InitialFlight = 0.f;
+            State.bTrajectoryValid = SolveTrajectory(AimPoint - Pivot, *Ship->Definition,
+                InitialVelocity, InitialFlight);
+            if (State.bTrajectoryValid)
+            {
+                const FVector IntendedMuzzle = Pivot + InitialVelocity.GetSafeNormal() * Mount.BarrelLength;
+                State.bTrajectoryValid = SolveTrajectory(AimPoint - IntendedMuzzle, *Ship->Definition,
+                    State.LaunchVelocity, State.FlightSeconds);
+            }
+            else
+            {
+                State.LaunchVelocity = FVector::ZeroVector;
+                State.FlightSeconds = 0.f;
+            }
         }
+        const bool bWasBearing = State.bCanBear;
         State.bCanBear = State.bTrajectoryValid;
         if (!State.bCanBear)
         {
@@ -237,7 +274,9 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         const FVector LocalDirection = Ship->GetActorTransform().InverseTransformVectorNoScale(State.LaunchVelocity);
         const FRotator Desired = LocalDirection.Rotation();
         const float FromRest = FMath::FindDeltaAngleDegrees(Mount.RestYaw, Desired.Yaw);
-        State.bCanBear = FMath::Abs(FromRest) <= Mount.TraverseLimit && Desired.Pitch >= -1.f && Desired.Pitch <= 30.f;
+        const float ArcSlack = bWasBearing ? .3f : 0.f;
+        State.bCanBear = FMath::Abs(FromRest) <= Mount.TraverseLimit + ArcSlack
+            && Desired.Pitch >= -1.f - ArcSlack && Desired.Pitch <= 30.f + ArcSlack;
         // Traverse within the permitted arc, avoiding a shortcut through the superstructure.
         float CurrentFromRest = FMath::FindDeltaAngleDegrees(Mount.RestYaw, State.YawPivot->GetRelativeRotation().Yaw);
         const float TargetFromRest = FMath::Clamp(FromRest, -Mount.TraverseLimit, Mount.TraverseLimit);
@@ -251,13 +290,15 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         if (bRefreshImpact && Ship->IsPlayerControlled())
             State.bHasPredictedImpact = PredictImpact(Muzzle(Index, 0), State.PitchPivot->GetForwardVector()
                 * Ship->Definition->MuzzleSpeedMeters * Ship->Definition->WorldCentimetersPerMeter, State.PredictedImpact, State.ImpactFlightSeconds, State.bImpactOnTerrain);
-        // A fixed 0.35-degree readiness tolerance permits a 73-metre bearing error
-        // at 12 km. Limit the tolerance by target-space error as range increases.
+        // Use a modest target-space envelope and hysteresis. The former permits
+        // wave-driven hull motion between 20 Hz solves; the latter prevents a
+        // ready mount flickering between READY and TURN at the boundary.
         const double RangeCm = FMath::Max(100., FVector::Dist2D(AimPoint, State.PitchPivot->GetComponentLocation()));
-        const float YawTolerance = FMath::Clamp(float(FMath::RadiansToDegrees(FMath::Atan2(800., RangeCm))), .02f, .15f);
-        const float PitchTolerance = FMath::Clamp(float(FMath::RadiansToDegrees(FMath::Atan2(150., RangeCm))), .005f, .06f);
-        State.bAligned = State.bCanBear && FMath::Abs(CurrentFromRest - FromRest) < YawTolerance
-            && FMath::Abs(Elevation - Desired.Pitch) < PitchTolerance && FVector::DistSquared(AimPoint, LastSolvedAim) < FMath::Square(2500.);
+        const float YawTolerance = FMath::Clamp(float(FMath::RadiansToDegrees(FMath::Atan2(1500., RangeCm))), .08f, .32f);
+        const float PitchTolerance = FMath::Clamp(float(FMath::RadiansToDegrees(FMath::Atan2(500., RangeCm))), .03f, .14f);
+        const float ReadyHysteresis = State.bAligned ? 1.6f : 1.f;
+        State.bAligned = State.bCanBear && FMath::Abs(CurrentFromRest - FromRest) < YawTolerance * ReadyHysteresis
+            && FMath::Abs(Elevation - Desired.Pitch) < PitchTolerance * ReadyHysteresis;
         if (State.bCanBear)
         {
             FlightTime = State.FlightSeconds;
@@ -265,6 +306,17 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         }
     }
     RippleCountdown -= Dt;
+    if (!PendingSalvoMounts.IsEmpty())
+    {
+        if (GetWorld()->GetTimeSeconds() > FireRequestExpiry
+            || FVector::DistSquared(AimPoint, PendingAimPoint) > FMath::Square(1000.))
+            CancelPendingFire();
+        else
+        {
+            FireSalvo(MAX_int32, &PendingSalvoMounts);
+            if (!HasQueuedFire()) PendingSalvoMounts.Reset();
+        }
+    }
     if (RequestedMounts > 0 && GetWorld()->GetTimeSeconds() <= FireRequestExpiry)
     {
         if (FireSalvo(RequestedMounts) > 0)
@@ -280,7 +332,7 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
     }
 }
 
-int UShipFireControlComponent::FireSalvo(int MaxMounts)
+int UShipFireControlComponent::FireSalvo(int MaxMounts, TArray<uint8>* PendingMounts)
 {
     ANavalShip* Ship = CastChecked<ANavalShip>(GetOwner());
     if (Ship->Damage->bSinking || Guns.IsEmpty()) return 0;
@@ -289,9 +341,12 @@ int UShipFireControlComponent::FireSalvo(int MaxMounts)
     for (int Offset = 0; Offset < Guns.Num() && FiredMounts < MaxMounts; ++Offset)
     {
         const int Index = (FirstMount + Offset) % Guns.Num();
+        if (PendingMounts && !PendingMounts->IsValidIndex(Index)) continue;
+        if (PendingMounts && (*PendingMounts)[Index] == 0) continue;
         FNavalGunState& Gun = Guns[Index];
         if (!Gun.bAligned || Gun.ReloadRemaining > 0.f) continue;
         ++FiredMounts;
+        if (PendingMounts) (*PendingMounts)[Index] = 0;
         NextMount = (Index + 1) % Guns.Num();
         Gun.ReloadRemaining = Ship->Definition->ReloadSeconds;
         for (int Barrel = 0; Barrel < 2; ++Barrel)

@@ -42,6 +42,8 @@ void ANavalTrialHUD::DrawHUD()
     }
     const float Range = FVector::Dist2D(Ship->GetActorLocation(), Ship->FireControl->AimPoint)
         / (Ship->Definition->WorldCentimetersPerMeter * 1000.f);
+    bool bAnyTrajectory = false;
+    for (const FNavalGunState& Gun : Ship->FireControl->Guns) bAnyTrajectory |= Gun.bTrajectoryValid;
     if (!Controller->bTacticalMode)
         Label(Ship->FireControl->bValidSolution ? FString::Printf(TEXT("%.2f km    %.1f s"), Range, Ship->FireControl->FlightTime)
             : FString::Printf(TEXT("%.2f km    NO SOLUTION"), Range), CenterX - 65 * Scale, CenterY + 20 * Scale, White);
@@ -52,8 +54,11 @@ void ANavalTrialHUD::DrawHUD()
             : TEXT("RIGHT CLICK SEA  /  ORDER COURSE"), 35 * Scale, 119 * Scale, White, .8f);
         Label(Controller->bTacticalAimSet ? (Ship->FireControl->bValidSolution
             ? FString::Printf(TEXT("GUN TARGET %.2f km  /  %.1f s"), Range, Ship->FireControl->FlightTime)
-            : FString::Printf(TEXT("GUN TARGET %.2f km  /  NO SOLUTION"), Range))
+            : FString::Printf(TEXT("GUN TARGET %.2f km  /  %s"), Range,
+                bAnyTrajectory ? TEXT("NO FIRING ARC") : TEXT("RANGE / ELEVATION")))
             : TEXT("LEFT CLICK  /  SET GUN TARGET"), 35 * Scale, 140 * Scale, ReticleColor, .8f);
+        if (Ship->FireControl->HasQueuedFire())
+            Label(TEXT("SALVO QUEUED  /  WAITING FOR MOUNTS"), 35 * Scale, 164 * Scale, Gold, .82f);
         FVector2D ShipScreen, Screen;
         const bool bShipScreen = Controller->ProjectWorldLocationToScreen(Ship->GetActorLocation(), ShipScreen);
         if (Controller->bNavigationActive && Controller->ProjectWorldLocationToScreen(Controller->NavigationPoint, Screen))
@@ -101,7 +106,8 @@ void ANavalTrialHUD::DrawHUD()
                 Gun.PitchPivot->GetForwardVector().Y, 0.).GetSafeNormal();
             const double GuideLength = Gun.bHasPredictedImpact
                 ? FMath::Min(35000., FVector::Dist2D(Start, Gun.PredictedImpact)) : 35000.;
-            const FLinearColor GuideColor = Gun.bCanBear ? Cyan : Gold;
+            const FLinearColor GuideColor = !Gun.bCanBear ? Red
+                : Gun.bAligned && Gun.ReloadRemaining <= 0.f ? Cyan : Gold;
             for (int Segment = 0; Segment < 4; ++Segment)
             {
                 FVector A = Start + Heading * (GuideLength * Segment / 4.);
@@ -120,7 +126,7 @@ void ANavalTrialHUD::DrawHUD()
         // not a straight-line extension of the barrel or an ideal target solution.
         if (Gun.bHasPredictedImpact && Controller->ProjectWorldLocationToScreen(Gun.PredictedImpact, Screen))
         {
-            const FLinearColor Color = !Gun.bCanBear ? Red : Gun.bAligned && Gun.ReloadRemaining <= 0.f && !Gun.bImpactOnTerrain ? Cyan : Gold;
+            const FLinearColor Color = !Gun.bCanBear ? Red : Gun.bAligned && Gun.ReloadRemaining <= 0.f ? Cyan : Gold;
             const float Radius = (5 + Index * 2) * Scale;
             DrawLine(Screen.X - Radius, Screen.Y - Radius, Screen.X + Radius, Screen.Y - Radius, Color, 2.f);
             DrawLine(Screen.X - Radius, Screen.Y + Radius, Screen.X + Radius, Screen.Y + Radius, Color, 2.f);
@@ -182,10 +188,13 @@ void ANavalTrialHUD::DrawHUD()
         const FLinearColor Color = !Gun.bCanBear ? Red : Gun.ReloadRemaining > 0 || !Gun.bAligned ? Gold : Cyan;
         DrawRect(Panel, X, Y, 72 * Scale, 52 * Scale);
         Label(FString::Printf(TEXT("%c  x2"), 'A' + Index), X + 9 * Scale, Y + 6 * Scale, Color);
-        Label(Gun.ReloadRemaining > 0 ? FString::Printf(TEXT("%.1fs"), Gun.ReloadRemaining) : !Gun.bCanBear ? TEXT("ARC") : !Gun.bAligned ? TEXT("TURN") : Gun.bImpactOnTerrain ? TEXT("LAND") : TEXT("READY"), X + 9 * Scale, Y + 27 * Scale, Color, .8f);
+        Label(!Gun.bTrajectoryValid ? TEXT("RANGE") : !Gun.bCanBear ? TEXT("ARC")
+            : Gun.ReloadRemaining > 0 ? FString::Printf(TEXT("%.1fs"), Gun.ReloadRemaining)
+            : !Gun.bAligned ? TEXT("TURN") : Gun.bImpactOnTerrain ? TEXT("READY LAND") : TEXT("READY"),
+            X + 9 * Scale, Y + 27 * Scale, Color, .8f);
     }
     Label(Controller->bTacticalMode
-        ? TEXT("RMB course  F/V engine  Q/E helm  LMB aim  SPACE fire  Edge pan  Wheel range  Shift+Wheel angle  M sight")
+        ? TEXT("RMB course  F/V engine  A/D rudder  Q/E camera  LMB aim  SPACE fire  Edge pan  Wheel range  Shift+Wheel angle  M sight")
         : TEXT("W/S gear  A/D rudder  Q/E hold  LMB fire  Shift scope  Wheel zoom  X lock  RMB look  V bridge  M tactical"),
         25 * Scale, Height - 20 * Scale, White, .68f);
 

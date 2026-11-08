@@ -28,9 +28,11 @@ void ANavalPlayerController::ApplyControlMode()
         bNavigationBraking = false;
         TacticalPan = FVector::ZeroVector;
     }
+    TacticalYawInput = 0.f;
     if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn()))
     {
         Ship->FireControl->bFiring = false;
+        Ship->FireControl->CancelPendingFire();
         Ship->Motion->SetRudder(0.f);
         Ship->Motion->LockedRudder = 0.f;
     }
@@ -55,7 +57,11 @@ void ANavalPlayerController::TacticalGearDown()
 }
 void ANavalPlayerController::TacticalFire()
 {
-    if (bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->RequestFire(true);
+    if (bTacticalMode) if (ANavalShip* Ship = Cast<ANavalShip>(GetPawn())) Ship->FireControl->RequestFire(true, true);
+}
+void ANavalPlayerController::TacticalCameraYaw(float Value)
+{
+    TacticalYawInput = bTacticalMode ? FMath::Clamp(Value, -1.f, 1.f) : 0.f;
 }
 
 bool ANavalPlayerController::CursorWorldPoint(FVector& Point, ANavalShip*& HitShip) const
@@ -108,13 +114,17 @@ void ANavalPlayerController::TacticalAim()
     ANavalShip* Ship = Cast<ANavalShip>(GetPawn());
     if (!Ship || !Ship->Definition) return;
     const FVector Offset = Point - Ship->GetActorLocation();
-    const double MaxRange = Ship->Definition->MaxRangeMeters * Ship->Definition->WorldCentimetersPerMeter;
+    // A point at the centre-based limit can lie beyond an aft gun's muzzle.
+    const double MaxRange = FMath::Max(1000.,
+        Ship->Definition->MaxRangeMeters * Ship->Definition->WorldCentimetersPerMeter
+        - Ship->HullCollision->GetUnscaledBoxExtent().X - 2000.);
     if (Offset.Size2D() > MaxRange)
     {
         Point = Ship->GetActorLocation() + Offset * (MaxRange / Offset.Size2D());
         Point.Z = ASeaEnvironment::WaterHeight(Point, GetWorld()->GetTimeSeconds());
     }
     LockedTarget = HitShip && HitShip->bEnemy ? HitShip : nullptr;
+    Ship->FireControl->CancelPendingFire();
     TacticalAimPoint = Point;
     bTacticalAimSet = true;
     AimPoint = Point;
@@ -144,6 +154,7 @@ void ANavalPlayerController::UpdateNavigation(float Dt, ANavalShip& Ship)
 
 void ANavalPlayerController::UpdateTacticalCamera(float Dt, ANavalShip& Ship)
 {
+    TacticalYaw = FRotator::NormalizeAxis(TacticalYaw + TacticalYawInput * 90.f * FMath::Min(Dt, .1f));
     int Width = 0, Height = 0;
     GetViewportSize(Width, Height);
     float X = 0.f, Y = 0.f;
