@@ -495,7 +495,13 @@ void USourceWakeStampsComponent::TickComponent(float DeltaTime,ELevelTick TickTy
             Yaw,VelocityYaw,FMath::FindDeltaAngleDegrees(Yaw,VelocityYaw),IntensityChannels.IsValidIndex(5)?IntensityChannels[5]:5.f,RightCount,LeftCount,SternCount);
     }
     UploadAccumulator+=Dt;
-    if(UploadAccumulator>=1.f/FMath::Max(1.f,UploadHz)) { UploadAccumulator=0.f; UploadPackets(); }
+    const float UploadInterval=1.f/FMath::Max(1.f,UploadHz);
+    if(UploadAccumulator>=UploadInterval)
+    {
+        // Preserve fractional time so uneven frame lengths do not slow the wake.
+        UploadAccumulator=FMath::Fmod(UploadAccumulator,UploadInterval);
+        UploadPackets();
+    }
 }
 
 void USourceWakeStampsComponent::UploadPackets()

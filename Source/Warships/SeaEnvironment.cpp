@@ -5,6 +5,7 @@
 #include "OceanPlanarCapture.h"
 #include "SourceWakeStamps.h"
 #include "ShipSystems.h"
+#include "Algo/BinarySearch.h"
 #include "EngineUtils.h"
 
 #include "ProceduralMeshComponent.h"
@@ -448,6 +449,24 @@ void ASeaEnvironment::UpdateLocalWater(const ANavalShip& Ship, float DeltaSecond
 void ASeaEnvironment::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    static const bool bFrameProfile = FParse::Param(FCommandLine::Get(), TEXT("NavalFrameProfile"));
+    if (bFrameProfile && GetWorld()->GetTimeSeconds() > 5.f)
+    {
+        FrameTimes.Add(DeltaSeconds * 1000.f);
+        FrameProfileElapsed += DeltaSeconds;
+        if (FrameProfileElapsed >= 10.f && !FrameTimes.IsEmpty())
+        {
+            FrameTimes.Sort();
+            const int32 Count = FrameTimes.Num();
+            const int32 Slow16 = Count - Algo::UpperBound(FrameTimes, 16.7f);
+            const int32 Slow33 = Count - Algo::UpperBound(FrameTimes, 33.3f);
+            UE_LOG(LogTemp, Display, TEXT("NAVAL_FRAME_PROFILE count=%d p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms over16=%d over33=%d"),
+                Count, FrameTimes[Count/2], FrameTimes[FMath::Min(Count-1,Count*95/100)],
+                FrameTimes[FMath::Min(Count-1,Count*99/100)], FrameTimes.Last(), Slow16, Slow33);
+            FrameTimes.Reset();
+            FrameProfileElapsed = 0.f;
+        }
+    }
     if (APlayerController* Player = GetWorld()->GetFirstPlayerController())
     {
         if (SourceSky)
@@ -460,8 +479,8 @@ void ASeaEnvironment::Tick(float DeltaSeconds)
         if (APawn* Pawn = Player->GetPawn())
         {
             FVector Center = Pawn->GetActorLocation();
-            Center.X = FMath::GridSnap(Center.X, 1000.0);
-            Center.Y = FMath::GridSnap(Center.Y, 1000.0);
+            // The spectrum is world anchored; moving the dense mesh continuously
+            // avoids 10 m jumps in near-field tessellation as the ship advances.
             Center.Z = 0;
             Ocean->SetWorldLocation(Center);
             if (ANavalShip* Ship = Cast<ANavalShip>(Pawn))

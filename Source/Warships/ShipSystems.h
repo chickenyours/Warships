@@ -87,8 +87,14 @@ public:
     UPROPERTY(EditAnywhere) bool bStationary = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) float HandlingResponseScale = 1.5f;
 private:
-    void Step(float Dt);
-    double RemainingTime = 0.;
+    struct FWaterSamples
+    {
+        double Bow = 0.;
+        double Stern = 0.;
+        double Port = 0.;
+        double Starboard = 0.;
+    };
+    void Step(float Dt, const FWaterSamples& Water);
     float Heading = 0.f;
     float HeaveVelocity = 0.f;
     bool bInitialized = false;
@@ -125,7 +131,10 @@ struct FNavalGunState
     float FlightSeconds = 0.f;
     float ImpactFlightSeconds = 0.f;
     FVector PredictedImpact = FVector::ZeroVector;
+    FVector DisplayedImpact = FVector::ZeroVector;
     FVector LaunchVelocity = FVector::ZeroVector;
+    float SolveCountdown = 0.f;
+    float ImpactCountdown = 0.f;
 };
 
 UCLASS(ClassGroup=(Naval), meta=(BlueprintSpawnableComponent))
@@ -153,9 +162,7 @@ public:
     UPROPERTY() TArray<FNavalGunState> Guns;
     bool bFiring = false;
 private:
-    float SolveCountdown = 0.f;
     FVector LastSolvedAim = FVector::ZeroVector;
-    float ImpactCountdown = 0.f;
     float RippleCountdown = 0.f;
     double FireRequestExpiry = -1.;
     int RequestedMounts = 0;

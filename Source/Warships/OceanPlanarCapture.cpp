@@ -160,7 +160,9 @@ bool UOceanPlanarCaptureComponent::CaptureReflection(const FMinimalViewInfo& Mai
     const double NearPlane = FMath::Max(static_cast<double>(CustomNearClippingPlane), 1.0);
     CustomProjectionMatrix = FReversedZPerspectiveMatrix(HalfFOV, HalfFOV, 1.0, Aspect, NearPlane, NearPlane);
 
-    const IConsoleVariable* ClipSupport = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SupportGlobalClipPlane"));
+    // This project setting cannot change at runtime; avoid a console lookup on
+    // every reflection capture (and its repeated failed-lookup warning).
+    static const IConsoleVariable* ClipSupport = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SupportGlobalClipPlane"));
     bEnableClipPlane = ClipSupport && ClipSupport->GetInt() != 0;
     ClipPlaneBase = FVector(0.0, 0.0, SeaLevelCm);
     ClipPlaneNormal = FVector::UpVector;

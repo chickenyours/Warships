@@ -323,34 +323,53 @@ double USpectralOceanComponent::SampleHeight(const FVector& Position,double Time
 {
     if(!Profile)return 0.;
     Time *= Profile->WaveTimeScale;
+    UpdatePhysicsPhases(Time);
     // The source query shader also iterates four times to invert horizontal choppiness.
     const FVector2d Desired=FVector2d(Position.X,Position.Y)/Profile->SpectrumUnitCentimeters;
     FVector2d Undisplaced=Desired;
     for(int Iteration=0;Iteration<4;++Iteration)
     {
-        const FVector Offset=EvaluateDisplacement(Undisplaced,Time);
-        Undisplaced=Desired-FVector2d(Offset.X,Offset.Y);
+        FVector2d Offset=FVector2d::ZeroVector;
+        for(int32 Index=0;Index<PhysicsModes.Num();++Index)
+        {
+            const FMode& Mode=PhysicsModes[Index];
+            const FPhysicsPhase& Phase=PhysicsPhases[Index];
+            float S,C;
+            FMath::SinCos(&S,&C,float(Mode.K.X*Undisplaced.X+Mode.K.Y*Undisplaced.Y));
+            const double Horizontal=(Phase.Real*S+Phase.Imag*C)*Phase.ChoppyOverK;
+            Offset.X+=Mode.K.X*Horizontal;
+            Offset.Y+=Mode.K.Y*Horizontal;
+        }
+        Undisplaced=Desired-Offset;
     }
-    return EvaluateHeight(PhysicsModes,Undisplaced,Time)*Profile->SpectrumUnitCentimeters;
+    double Height=0.;
+    for(int32 Index=0;Index<PhysicsModes.Num();++Index)
+    {
+        const FMode& Mode=PhysicsModes[Index];
+        const FPhysicsPhase& Phase=PhysicsPhases[Index];
+        float S,C;
+        FMath::SinCos(&S,&C,float(Mode.K.X*Undisplaced.X+Mode.K.Y*Undisplaced.Y));
+        Height+=Phase.Real*C-Phase.Imag*S;
+    }
+    return Height*Profile->SpectrumUnitCentimeters;
 }
 
-FVector USpectralOceanComponent::EvaluateDisplacement(const FVector2d& Position,double Time) const
+void USpectralOceanComponent::UpdatePhysicsPhases(double Time) const
 {
-    FVector Result=FVector::ZeroVector;
-    for(const FMode& Mode:PhysicsModes)
+    if(PhysicsPhaseTime==Time && PhysicsPhases.Num()==PhysicsModes.Num()) return;
+    PhysicsPhases.SetNumUninitialized(PhysicsModes.Num());
+    for(int32 Index=0;Index<PhysicsModes.Num();++Index)
     {
-        const float K=Mode.K.Size(); if(K<1.e-7f)continue;
-        float S,C,SP,CP;
+        const FMode& Mode=PhysicsModes[Index];
+        FPhysicsPhase& Phase=PhysicsPhases[Index];
+        float S,C;
         FMath::SinCos(&S,&C,float(Mode.Omega*Time));
-        FMath::SinCos(&SP,&CP,float(Mode.K.X*Position.X+Mode.K.Y*Position.Y));
-        const double Real=(Mode.H0.X+Mode.Opposite.X)*C-(Mode.H0.Y+Mode.Opposite.Y)*S;
-        const double Imag=(Mode.H0.Y-Mode.Opposite.Y)*C+(Mode.H0.X-Mode.Opposite.X)*S;
-        const double Horizontal=(Real*SP+Imag*CP)*Mode.Choppy/K;
-        Result.X+=Mode.K.X*Horizontal;
-        Result.Y+=Mode.K.Y*Horizontal;
-        Result.Z+=Real*CP-Imag*SP;
+        Phase.Real=(Mode.H0.X+Mode.Opposite.X)*C-(Mode.H0.Y+Mode.Opposite.Y)*S;
+        Phase.Imag=(Mode.H0.Y-Mode.Opposite.Y)*C+(Mode.H0.X-Mode.Opposite.X)*S;
+        const float K=Mode.K.Size();
+        Phase.ChoppyOverK=K>=1.e-7f ? Mode.Choppy/K : 0.;
     }
-    return Result;
+    PhysicsPhaseTime=Time;
 }
 
 FVector USpectralOceanComponent::SampleNormal(const FVector& Position,double Time) const

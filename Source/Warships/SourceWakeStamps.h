@@ -38,7 +38,7 @@ public:
 
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake") bool bEnabled = true;
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake", meta=(ClampMin="16",ClampMax="160")) int32 StampBudget = 160;
-    UPROPERTY(EditAnywhere, Category="Naval|SourceWake", meta=(ClampMin="1",ClampMax="60")) float UploadHz = 30.f;
+    UPROPERTY(EditAnywhere, Category="Naval|SourceWake", meta=(ClampMin="1",ClampMax="60")) float UploadHz = 60.f;
 
     // Explicit unit adapter: our imported 247.8m ship uses 1500cm/source unit.
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake|Adapters") float SourceUnitCentimeters = 1500.f;

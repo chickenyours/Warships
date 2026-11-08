@@ -124,7 +124,7 @@ void ANavalTrialHUD::DrawHUD()
         }
         // Small brackets show the first collision of the CURRENT bore trajectory,
         // not a straight-line extension of the barrel or an ideal target solution.
-        if (Gun.bHasPredictedImpact && Controller->ProjectWorldLocationToScreen(Gun.PredictedImpact, Screen))
+        if (Gun.bHasPredictedImpact && Controller->ProjectWorldLocationToScreen(Gun.DisplayedImpact, Screen))
         {
             const FLinearColor Color = !Gun.bCanBear ? Red : Gun.bAligned && Gun.ReloadRemaining <= 0.f ? Cyan : Gold;
             const float Radius = (5 + Index * 2) * Scale;

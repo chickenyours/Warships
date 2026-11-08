@@ -87,6 +87,9 @@ void UShipFireControlComponent::BuildMounts()
     {
         const FNavalMount& Mount = Ship->Definition->Mounts[Index];
         FNavalGunState State;
+        // Spread expensive ballistic and collision queries across frames.
+        State.SolveCountdown = Index * (.05f / FMath::Max(1, Ship->Definition->Mounts.Num()));
+        State.ImpactCountdown = Index * (.125f / FMath::Max(1, Ship->Definition->Mounts.Num()));
         State.YawPivot = NewObject<USceneComponent>(Ship);
         State.YawPivot->SetupAttachment(Ship->GetRootComponent());
         State.YawPivot->RegisterComponent();
@@ -220,24 +223,33 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
     Super::TickComponent(Dt, TickType, Function);
     ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
     if (!Ship || !Ship->Definition || Ship->Damage->bSinking) return;
-    SolveCountdown -= Dt;
-    const bool bRefreshSolution = SolveCountdown <= 0.f
-        || FVector::DistSquared(AimPoint, LastSolvedAim) > FMath::Square(1000.);
-    if (bRefreshSolution)
+    if (FVector::DistSquared(AimPoint, LastSolvedAim) > FMath::Square(1000.))
     {
-        SolveCountdown = .05f;
         LastSolvedAim = AimPoint;
+        for (int32 Index = 0; Index < Guns.Num(); ++Index)
+            Guns[Index].SolveCountdown = FMath::Min(Guns[Index].SolveCountdown,
+                Index * (.05f / FMath::Max(1, Guns.Num())));
     }
     bValidSolution = false;
     FlightTime = 0.f;
-    ImpactCountdown -= Dt;
-    const bool bRefreshImpact = ImpactCountdown <= 0.f;
-    if (bRefreshImpact) ImpactCountdown = .125f;
+    auto UpdateImpactDisplay = [Dt](FNavalGunState& State, bool bHadImpact)
+    {
+        if (!State.bHasPredictedImpact) return;
+        if (!bHadImpact) State.DisplayedImpact = State.PredictedImpact;
+        else State.DisplayedImpact = FMath::Lerp(State.DisplayedImpact, State.PredictedImpact,
+            1.f - FMath::Exp(-Dt / .07f));
+    };
     for (int Index = 0; Index < Guns.Num(); ++Index)
     {
         FNavalGunState& State = Guns[Index];
         const FNavalMount& Mount = Ship->Definition->Mounts[Index];
         State.ReloadRemaining = FMath::Max(0.f, State.ReloadRemaining - Dt);
+        State.SolveCountdown -= Dt;
+        const bool bRefreshSolution = State.SolveCountdown <= 0.f;
+        if (bRefreshSolution) State.SolveCountdown = .05f;
+        State.ImpactCountdown -= Dt;
+        const bool bRefreshImpact = State.ImpactCountdown <= 0.f;
+        if (bRefreshImpact) State.ImpactCountdown = .125f;
         if (bRefreshSolution)
         {
             // Solve against the intended muzzle, rather than the muzzle while
@@ -264,9 +276,11 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         if (!State.bCanBear)
         {
             State.bAligned = false;
+            const bool bHadImpact = State.bHasPredictedImpact;
             if (bRefreshImpact && Ship->IsPlayerControlled())
                 State.bHasPredictedImpact = PredictImpact(Muzzle(Index, 0), State.PitchPivot->GetForwardVector()
                     * Ship->Definition->MuzzleSpeedMeters * Ship->Definition->WorldCentimetersPerMeter, State.PredictedImpact, State.ImpactFlightSeconds, State.bImpactOnTerrain);
+            UpdateImpactDisplay(State, bHadImpact);
             continue;
         }
         // Reproject the cached world solution every frame so hull roll/pitch and
@@ -287,9 +301,11 @@ void UShipFireControlComponent::TickComponent(float Dt, ELevelTick TickType, FAc
         const float Elevation = FMath::FInterpConstantTo(State.PitchPivot->GetRelativeRotation().Pitch,
             FMath::Clamp(Desired.Pitch, -1.f, 30.f), Dt, 6.f * Response);
         State.PitchPivot->SetRelativeRotation(FRotator(Elevation, 0, 0));
+        const bool bHadImpact = State.bHasPredictedImpact;
         if (bRefreshImpact && Ship->IsPlayerControlled())
             State.bHasPredictedImpact = PredictImpact(Muzzle(Index, 0), State.PitchPivot->GetForwardVector()
                 * Ship->Definition->MuzzleSpeedMeters * Ship->Definition->WorldCentimetersPerMeter, State.PredictedImpact, State.ImpactFlightSeconds, State.bImpactOnTerrain);
+        UpdateImpactDisplay(State, bHadImpact);
         // Use a modest target-space envelope and hysteresis. The former permits
         // wave-driven hull motion between 20 Hz solves; the latter prevents a
         // ready mount flickering between READY and TURN at the boundary.

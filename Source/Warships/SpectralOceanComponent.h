@@ -94,10 +94,16 @@ private:
         float Choppy = 0.f;
         float Power = 0.f;
     };
+    struct FPhysicsPhase
+    {
+        double Real = 0.;
+        double Imag = 0.;
+        double ChoppyOverK = 0.;
+    };
     void InitializeSpectrum();
     void ValidateGPU(float Time);
     static double EvaluateHeight(const TArray<FMode>& Modes, const FVector2d& Position, double Time);
-    FVector EvaluateDisplacement(const FVector2d& Position, double Time) const;
+    void UpdatePhysicsPhases(double Time) const;
     UPROPERTY() TArray<TObjectPtr<UTexture2D>> InitialSpectra;
     UPROPERTY() TArray<TObjectPtr<UTextureRenderTarget2D>> Displacements;
     UPROPERTY() TArray<TObjectPtr<UTextureRenderTarget2D>> GradientA;
@@ -105,6 +111,8 @@ private:
     UPROPERTY() TArray<TObjectPtr<UTextureRenderTarget2D>> Moments;
     TArray<TArray<FMode>> FullModes;
     TArray<FMode> PhysicsModes;
+    mutable TArray<FPhysicsPhase> PhysicsPhases;
+    mutable double PhysicsPhaseTime = -1.;
     bool bWriteA = true;
     bool bFoamStatsSaved = false;
     bool bValidated = false;

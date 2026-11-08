@@ -49,4 +49,6 @@ private:
     float LocalWaterMovingTime = 0.f;
     bool bLocalWaterValidated = false;
     bool bPlanarValidated = false;
+    TArray<float> FrameTimes;
+    float FrameProfileElapsed = 0.f;
 };

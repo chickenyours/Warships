@@ -7,7 +7,7 @@
 namespace
 {
     constexpr float CentimetersPerSecondPerKnot = 51.444444f;
-    constexpr float SimulationStep = 1.f / 120.f;
+    constexpr float MaximumSimulationStep = 1.f / 60.f;
 
     float ResponseAlpha(float DeltaSeconds, float ResponseSeconds)
     {
@@ -65,16 +65,33 @@ void UShipMotionComponent::TickComponent(float Dt, ELevelTick TickType, FActorCo
 {
     Super::TickComponent(Dt, TickType, Function);
     if (!FMath::IsFinite(Dt) || Dt <= 0.f) return;
-    // A long pause is discarded so returning to a stalled window cannot teleport the ship.
-    RemainingTime += FMath::Min(Dt, .25f);
-    while (RemainingTime >= SimulationStep)
-    {
-        Step(SimulationStep);
-        RemainingTime -= SimulationStep;
-    }
+    // Advance exactly the elapsed frame time. A fixed-step accumulator made the
+    // camera-followed hull alternate between one and two movement steps at 90 FPS.
+    // Only long frames are subdivided, keeping collision and heave stable.
+    const float SimulatedDt = FMath::Min(Dt, .25f);
+    const ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
+    if (!Ship || !Ship->Definition) return;
+    const FVector Position = Ship->GetActorLocation();
+    const FVector Forward = bInitialized ? FRotator(0, Heading, 0).Vector()
+        : Ship->GetActorForwardVector().GetSafeNormal2D();
+    const FVector Right(-Forward.Y, Forward.X, 0);
+    const FVector Extent = Ship->HullCollision->GetUnscaledBoxExtent();
+    const float HalfLength = FMath::Max(1000.f, float(Extent.X * .7));
+    const float HalfBeam = FMath::Max(300.f, float(Extent.Y * .8));
+    const double Time = GetWorld()->GetTimeSeconds();
+    // Reuse one buoyancy target across any long-frame substeps, rather than
+    // running the costly spectrum inversion repeatedly after a hitch.
+    const FWaterSamples Water{
+        ASeaEnvironment::WaterHeight(Position + Forward * HalfLength, Time),
+        ASeaEnvironment::WaterHeight(Position - Forward * HalfLength, Time),
+        ASeaEnvironment::WaterHeight(Position - Right * HalfBeam, Time),
+        ASeaEnvironment::WaterHeight(Position + Right * HalfBeam, Time)};
+    const int32 Steps = FMath::Max(1, FMath::CeilToInt(SimulatedDt / MaximumSimulationStep));
+    for (int32 Index = 0; Index < Steps; ++Index)
+        Step(SimulatedDt / Steps, Water);
 }
 
-void UShipMotionComponent::Step(float Dt)
+void UShipMotionComponent::Step(float Dt, const FWaterSamples& Water)
 {
     ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
     if (!Ship || !Ship->Definition) return;
@@ -134,22 +151,16 @@ void UShipMotionComponent::Step(float Dt)
     if (bStationary) Velocity = FVector::ZeroVector;
 
     const FVector CurrentPosition = Ship->GetActorLocation();
-    const FVector Right(-Forward.Y, Forward.X, 0);
     const FVector Extent = Ship->HullCollision->GetUnscaledBoxExtent();
     const float HalfLength = FMath::Max(1000.f, float(Extent.X * .7));
     const float HalfBeam = FMath::Max(300.f, float(Extent.Y * .8));
-    const double Time = GetWorld()->GetTimeSeconds() - RemainingTime;
-    const double BowWater = ASeaEnvironment::WaterHeight(CurrentPosition + Forward * HalfLength, Time);
-    const double SternWater = ASeaEnvironment::WaterHeight(CurrentPosition - Forward * HalfLength, Time);
-    const double PortWater = ASeaEnvironment::WaterHeight(CurrentPosition - Right * HalfBeam, Time);
-    const double StarboardWater = ASeaEnvironment::WaterHeight(CurrentPosition + Right * HalfBeam, Time);
     const float SinkDepth = Ship->Damage ? Ship->Damage->SinkDepth : 0.f;
-    const float WaterLevel = (BowWater + SternWater + PortWater + StarboardWater) * .25f - SinkDepth;
+    const float WaterLevel = (Water.Bow + Water.Stern + Water.Port + Water.Starboard) * .25f - SinkDepth;
     HeaveVelocity += ((WaterLevel - CurrentPosition.Z) * 2.2f - HeaveVelocity * 2.8f) * Dt;
 
     const FRotator CurrentRotation = Ship->GetActorRotation();
-    const float WavePitch = FMath::RadiansToDegrees(FMath::Atan2(BowWater - SternWater, 2.f * HalfLength));
-    const float WaveRoll = -FMath::RadiansToDegrees(FMath::Atan2(StarboardWater - PortWater, 2.f * HalfBeam));
+    const float WavePitch = FMath::RadiansToDegrees(FMath::Atan2(Water.Bow - Water.Stern, 2.f * HalfLength));
+    const float WaveRoll = -FMath::RadiansToDegrees(FMath::Atan2(Water.Starboard - Water.Port, 2.f * HalfBeam));
     const float TurnHeel = YawRate * SpeedKnots * .045f;
     const float FloodList = Ship->Damage ? Ship->Damage->ListAngle : 0.f;
     const FRotator NewRotation(
