@@ -43,6 +43,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite) float Depth = 215.998f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) float FoamFadeRate = .65f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) float FoamCoverage = .3595f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) float FoamHats = 1.f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 Seed = 192314;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) bool bUseSourceBandWindows = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FNavalSpectrumBand LargeWave;

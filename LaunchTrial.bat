@@ -1,4 +1,8 @@
 @echo off
+if exist "%~dp0Dist\SourceDockTrial\Windows\Warships.exe" (
+    start "Warships Source Dock Trial" "%~dp0Dist\SourceDockTrial\Windows\Warships.exe" -windowed -ResX=1600 -ResY=900 %*
+    exit /b 0
+)
 if exist "%~dp0Dist\TacticalTrial\Windows\Warships.exe" (
     start "Warships Tactical Trial" "%~dp0Dist\TacticalTrial\Windows\Warships.exe" -windowed -ResX=1920 -ResY=1080 %*
     exit /b 0

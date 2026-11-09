@@ -76,6 +76,7 @@ def write_profile(asset_name, map_name, weather_name, source):
         "spectrum_intersection": weather.get("Sea/Simulation/spectrumIsect", 6.),
         "wave_time_scale": sim("simpleWavesTimeScale"),
         "foam_fade_rate": foam("waveFoamFadeRate"), "foam_coverage": foam("waveFoamCoverage"),
+        "foam_hats": foam("waveFoamHats"),
         "reflection_probe": import_probe(f"{map_name}_{weather_name}_main_probe_rgba16f.dds"),
         "variation": color(sim("variationMapOffset"), sim("variationMapPower"),
                            sim("variationMapThreshold"), sim("variationMapScale")),

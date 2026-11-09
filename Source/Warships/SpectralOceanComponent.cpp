@@ -104,9 +104,9 @@ void USpectralOceanComponent::BeginPlay()
         FParse::Value(FCommandLine::Get(), TEXT("WaterPreset="), Preset);
         const TCHAR* Path = Preset.Equals(TEXT("Solomon"), ESearchCase::IgnoreCase)
             ? TEXT("/Game/Naval/OceanV4/DA_SolomonWater.DA_SolomonWater")
-            : Preset.Equals(TEXT("DockSource"), ESearchCase::IgnoreCase)
-            ? TEXT("/Game/Naval/OceanV4/DA_DockWater.DA_DockWater")
-            : TEXT("/Game/Naval/OceanV4/DA_HarborWater.DA_HarborWater");
+            : Preset.Equals(TEXT("Harbor"), ESearchCase::IgnoreCase)
+            ? TEXT("/Game/Naval/OceanV4/DA_HarborWater.DA_HarborWater")
+            : TEXT("/Game/Naval/OceanV4/DA_DockWater.DA_DockWater");
         Profile = LoadObject<UOceanSpectrumProfile>(nullptr, Path);
     }
     if (!Profile) Profile = LoadObject<UOceanSpectrumProfile>(nullptr, TEXT("/Game/Naval/DA_OceanProfile.DA_OceanProfile"));
@@ -306,17 +306,28 @@ void USpectralOceanComponent::ApplyToMaterial(UMaterialInstanceDynamic* Material
 void USpectralOceanComponent::ApplyAppearance(UMaterialInstanceDynamic* Material) const
 {
     if (!Material || !Profile) return;
+    const FString ProfileName = Profile->GetName();
+    const bool bSourceProfile = ProfileName.Equals(TEXT("DA_DockWater"), ESearchCase::IgnoreCase)
+        || ProfileName.Equals(TEXT("DA_SolomonWater"), ESearchCase::IgnoreCase);
     if (Profile->ReflectionProbe) Material->SetTextureParameterValue(TEXT("SourceReflectionProbe"), Profile->ReflectionProbe);
     Material->SetVectorParameterValue(TEXT("SourceVariation"), Profile->Variation);
     Material->SetVectorParameterValue(TEXT("SourceVariationExtra"), Profile->VariationExtra);
     Material->SetVectorParameterValue(TEXT("SourceFoamSurface"), Profile->FoamSurface);
+    Material->SetScalarParameterValue(TEXT("SourceFoamHats"), Profile->FoamHats);
     Material->SetVectorParameterValue(TEXT("FoamFilaments"), Profile->FoamFilaments);
-    Material->SetScalarParameterValue(TEXT("WindRippleStrength"), Profile->WindRippleStrength);
-    float FoamDebug = 0.f, FoamStyle = 1.f;
+    Material->SetScalarParameterValue(TEXT("WindRippleStrength"), bSourceProfile ? 0.f : Profile->WindRippleStrength);
+    Material->SetVectorParameterValue(TEXT("WaterDetailStrength"), bSourceProfile
+        ? FLinearColor::Black : FLinearColor(.32f, .10f, 0.f, 0.f));
+    Material->SetScalarParameterValue(TEXT("SolarGlitterGain"), bSourceProfile ? 1.f : 4.8f);
+    Material->SetScalarParameterValue(TEXT("SourceFidelity"), bSourceProfile ? 1.f : 0.f);
+    float SourceOpticsDebug = 0.f;
+    FParse::Value(FCommandLine::Get(), TEXT("SourceOpticsDebug="), SourceOpticsDebug);
+    Material->SetScalarParameterValue(TEXT("SourceOpticsDebug"), FMath::Clamp(SourceOpticsDebug, 0.f, 5.f));
+    float FoamDebug = 0.f, FoamStyle = bSourceProfile ? 0.f : 1.f;
     FParse::Value(FCommandLine::Get(), TEXT("FoamDebug="), FoamDebug);
     FParse::Value(FCommandLine::Get(), TEXT("FoamStyle="), FoamStyle);
     Material->SetScalarParameterValue(TEXT("FoamDebug"), FMath::Clamp(FoamDebug, 0.f, 5.f));
-    float FarGroupGain = .5f;
+    float FarGroupGain = bSourceProfile ? 0.f : .5f;
     FParse::Value(FCommandLine::Get(), TEXT("FarGroupGain="), FarGroupGain);
     Material->SetScalarParameterValue(TEXT("FarGroupGain"), FMath::Clamp(FarGroupGain, 0.f, 2.f));
     Material->SetScalarParameterValue(TEXT("FoamStyle"), FMath::Clamp(FoamStyle, 0.f, 1.f));

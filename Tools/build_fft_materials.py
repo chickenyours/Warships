@@ -218,13 +218,16 @@ def add_source_slope_moments(mat, nodes, amplitude, variation_extra):
 
 def add_source_reflection(mat, nodes, slopes, normal, foam, probe, zero):
     solar_illuminance = expression(mat, unreal.MaterialExpressionSkyAtmosphereLightIlluminanceOnGround, light_index=0)
+    view_depth = expression(mat, unreal.MaterialExpressionPixelDepth)
     radiance = custom(mat, """
 float3 V=normalize(View.xyz-P.xyz);
 float Height=abs(View.z)/1500.0;
 float Distance=length(View.xyz-P.xyz)/1500.0;
+bool NativeOptics=SourceFidelity>.5;
 // The UE tactical camera can reach 6.5 km. Keep resolved FFT facets visible
-// there; the original high-camera flattening ramp reaches its limit too early.
-float H=saturate(Height/700.0-.05);
+// there in Harbor mode. The Dock comparison uses the source sea_037 ramp.
+float H=NativeOptics ? saturate(Height/300.0-.1)
+                     : saturate(Height/700.0-.05);
 float D=saturate((Distance-1.0)/299.0);
 float2 ViewSquared=V.xy*V.xy;
 float2 Second=Slope.zw;
@@ -237,15 +240,23 @@ float Fold=saturate(-Ray.z*40.0);
 Ray.z*=1-Fold;
 float Fs=.0204+.9796*pow(saturate(1-dot(N,V)),5)*(1-.5*Fold);
 float F=lerp(Fs,Fm,saturate(H+D*Optics.z));
-float VarianceScale=saturate(smoothstep(150.0,350.0,Distance)+Optics.y);
+// sea_037 selects the PMREM footprint using linear view Z, not Euclidean range.
+// UE PixelDepth is ScreenPosition.w for a perspective view (linear view depth).
+float ReflectionDepth=NativeOptics ? ViewDepth/1500.0 : Distance;
+float VarianceScale=saturate(smoothstep(150.0,350.0,ReflectionDepth)+Optics.y);
 float2 Variance=max(0.0,Second-Slope.xy*Slope.xy)*VarianceScale*VarianceScale;
 float Spread=sqrt(max(Variance.x,Variance.y));
 float PMREMWeight=saturate(smoothstep(.015,.030,VarianceScale*sqrt(max(0.0,dot(Second,ViewSquared))))+saturate(Height*.1-.8));
 float Mip=clamp(PMREMWeight*log2(max(1.0,256.0*Spread)),0.0,6.0);
-// Translate UE's XY-up frame to the source XZ-up cubemap frame.
-float3 ProbeDirection=normalize(float3(-Ray.y,Ray.z,Ray.x)+float3(0,1.e-6,0));
+// Source world is Y-up with horizontal XZ. The unrotated source probe's HDR
+// hotspot agrees with Dock's sun yaw only when UE XY maps to source XZ.
+// Harbor retains its established visual orientation.
+float3 ProbeDirection=normalize((NativeOptics ? float3(Ray.x,Ray.z,Ray.y)
+                                              : float3(-Ray.y,Ray.z,Ray.x))
+                                +float3(0,1.e-6,0));
 float4 ProbeValue=TextureCubeSampleLevel(Probe,ProbeSampler,ProbeDirection,Mip);
 float3 Environment=ProbeValue.rgb;
+float4 Reflected=ProbeValue;
 float4 Captured=0;
 float CaptureCoverage=0;
 float CaptureMix=0;
@@ -269,7 +280,20 @@ if (CaptureParams.x>.5 && Denom>1.e-5 && Along>0 && all(UV>=0) && all(UV<=1))
     Captured=Texture2DSampleLevel(Planar,PlanarSampler,UV,max(0,max(BaseLOD,Footprint)));
     CaptureCoverage=saturate(1-Captured.a);
     CaptureMix=1-saturate(BaseLOD/max(1,CaptureParams.y));
-    Environment=lerp(Environment,Environment*(1-CaptureCoverage)+Captured.rgb/RadianceUnits,CaptureMix);
+    if (NativeOptics)
+    {
+        // UE capture RGB is premultiplied HDR; A is inverse foreground opacity.
+        // Fill uncovered pixels from the source probe before RT/probe mixing.
+        float Uncovered=saturate(Captured.a);
+        float4 PlanarWithProbe=float4(Captured.rgb/RadianceUnits+Uncovered*ProbeValue.rgb,
+                                     (1-Uncovered)+Uncovered*ProbeValue.a);
+        Reflected=lerp(ProbeValue,PlanarWithProbe,CaptureMix);
+        Environment=Reflected.rgb;
+    }
+    else
+    {
+        Environment=lerp(Environment,Environment*(1-CaptureCoverage)+Captured.rgb/RadianceUnits,CaptureMix);
+    }
 }
 Environment*=Optics.x;
 // Native settings upload: power=2^(18*gloss-2), norm=(power+1)*intensity/(2*pi).
@@ -291,28 +315,64 @@ if (NL>0.0)
     float NH=max(1.e-4,dot(N,normalize(V+L)));
     float NH2=NH*NH;
     float TanTheta2=max(0.0,1-NH2)/NH2;
-    // Keep the fine flashes and spread part of the energy into a wider lobe
-    // so nearby wave facets also respond as the viewing angle changes.
-    float2 LobeAlpha2=Alpha2*float2(1.0,4.0);
-    float2 Beckmann=exp(-TanTheta2/LobeAlpha2)/(3.14159265*LobeAlpha2*NH2*NH2);
+    float Beckmann=exp(-TanTheta2/Alpha2)/(3.14159265*Alpha2*NH2*NH2);
+    // Harbor's wider second lobe is a visual adapter, not in sea_037.
+    if (!NativeOptics)
+    {
+        float WideAlpha2=4.0*Alpha2;
+        float Wide=exp(-TanTheta2/WideAlpha2)/(3.14159265*WideAlpha2*NH2*NH2);
+        Beckmann=.76*Beckmann+.24*Wide;
+    }
     float2 CosTheta=clamp(float2(NL,dot(N,V)),1.e-4,1.0);
     float2 Cos2=CosTheta*CosTheta;
     float2 SmithA=min(1.6,sqrt(Cos2/max(1.e-8,Alpha2*(1-Cos2))));
     float2 A2=SmithA*SmithA;
     float2 Smith=(3.535*SmithA+2.181*A2)/(1+2.276*SmithA+2.577*A2);
     Smith=lerp(Smith,1.0,step(1.6,SmithA));
-    Spec=clamp(dot(Beckmann,float2(.76,.24))*Smith.x*Smith.y*GlitterIntensity*GlitterGain
+    float Gain=NativeOptics ? 1.0 : GlitterGain;
+    Spec=clamp(Beckmann*Smith.x*Smith.y*GlitterIntensity*Gain
         /(4*CosTheta.x*CosTheta.y),0.0,50-30*U)*(1-H);
 }
-float3 Sun=saturate(SunIlluminance.rgb/SunReferenceLux)*SolarColor.r;
-Spec*=1-CaptureCoverage*CaptureMix;
+// The original direct-light path keeps RGB transmittance and RGB sun colour.
+// UE's ground illuminance is an adapter for the unavailable source buffer.
+float3 Sun=NativeOptics ? max(0.0,SunIlluminance.rgb/SunReferenceLux)*SolarColor.rgb
+                        : saturate(SunIlluminance.rgb/SunReferenceLux)*SolarColor.r;
+// Native runtime PMREM alpha is not proven equivalent to the imported static
+// cube alpha. Suppress glint only where UE's planar capture has foreground;
+// the latter has an independently verified inverse-opacity convention.
+Spec*=saturate(1.0-CaptureCoverage*CaptureMix);
 // A low-angle water view reflects little sky. Its deep-water in-scattering
 // still receives diffuse daylight, even where the seabed is beyond the depth
 // buffer. Use the preset turbidity hue rather than a view-independent fill.
 float3 Body=Turbid.rgb*float3(.90,.72,.58)*Turbid.a*BodyGain*(.70+.30*Sun.r);
-return float4(((Environment+Sun*Spec)*F+Body*(1-F))*(1-Foam)*RadianceUnits,F);
+// Diagnostic views retain the scene-radiance conversion so a fixed EV
+// screenshot can compare the sun adapter, BRDF, Fresnel and environment.
+// Zero leaves the shipping optics path below unchanged.
+if (OpticsDebug>.5)
+{
+    if (OpticsDebug<1.5) return float4(max(0.0,SunIlluminance.rgb/SunReferenceLux)*RadianceUnits,1);
+    if (OpticsDebug<2.5) return float4(F*Sun*Spec*RadianceUnits,1);
+    if (OpticsDebug<3.5) return float4(Sun*Spec*RadianceUnits,1);
+    if (OpticsDebug<4.5) return float4(F*Environment*RadianceUnits,1);
+    return float4(float3(Spec,Spec,Spec)*RadianceUnits,1);
+}
+float3 Water=(Environment+Sun*Spec)*F+Body*(1-F);
+if (NativeOptics)
+{
+    // sea_037 lights foam separately from water (not a dark base-color tint).
+    // Its packed SH(N) coefficients are not yet recovered. The source HDR probe
+    // at its broadest populated mip is the explicit UE ambient adapter here.
+    float3 FoamProbeDir=normalize(float3(N.x,N.z,N.y));
+    float3 FoamAmbient=TextureCubeSampleLevel(Probe,ProbeSampler,FoamProbeDir,6.0).rgb;
+    float FoamSunFacing=saturate(dot(N,L));
+    float FoamRetro=pow(saturate(dot(reflect(V,N),-L)),1.624505);
+    float3 FoamLit=max(FoamAmbient,.001)*.427748
+        +Sun*(FoamSunFacing*.136157+FoamRetro*.250622);
+    return float4(lerp(Water,FoamLit,saturate(Foam))*RadianceUnits,F);
+}
+return float4(Water*(1-Foam)*RadianceUnits,F);
 """, {"P": nodes["P"], "WaveP": nodes["WaveP"], "WavePhase01": nodes["WavePhase01"],
-        "View": nodes["View"], "Slope": slopes, "N": normal,
+        "View": nodes["View"], "ViewDepth": view_depth, "Slope": slopes, "N": normal,
         "Lengths": nodes["Lengths"], "Grad0": nodes["Grad0"],
         "Foam": foam,
         "Probe": texture_object(mat, "SourceReflectionProbe", probe),
@@ -331,6 +391,8 @@ return float4(((Environment+Sun*Spec)*F+Body*(1-F))*(1-Foam)*RadianceUnits,F);
         "CaptureSize": vector(mat, "PlanarCaptureSize", (1024,576,0,0)),
         "CaptureParams": vector(mat, "PlanarCaptureParams", (0,1,0,0)),
         "SunReferenceLux": scalar(mat, "UESunReferenceLux", 105000),
+        "OpticsDebug": scalar(mat, "SourceOpticsDebug", 0),
+        "SourceFidelity": scalar(mat, "SourceFidelity", 0),
         "GlitterIntensity": scalar(mat, "SourceGlitterIntensity", .15),
         "GlitterGain": scalar(mat, "SolarGlitterGain", 4.8),
         "GlitterGlossiness": scalar(mat, "SourceGlitterGlossiness", .65),
@@ -421,6 +483,7 @@ def build_ocean(textures, probe):
     foam_inputs.update({
         "Amplitude": amplitude,
         "Profile": packed_parameter(mat, "SourceFoamSurface", (1,1,.5,.59)),
+        "FoamHats": scalar(mat, "SourceFoamHats", .75),
         "Detail": packed_parameter(mat, "FoamDensityDetail", (5500.,1.,.10,0)),
         "Style": scalar(mat, "FoamStyle", 1.0),
         "Ramp": packed_parameter(mat, "FoamDensityRamp", (.28,.48,1,0)),
@@ -486,17 +549,25 @@ return float3(smoothstep(100000.0,350000.0,length(View.xyz-P.xyz)),
     absorption_per_cm = tuple(4.60517025 * 2.5 / distance / 1500.0
                               for distance in (1.575, 3.375, 3.850))
     absorption = vector(mat, "WaterAbsorptionPerCm", (*absorption_per_cm, 0))
-    # Preserve the profile's turbidity colour in UE's homogeneous volume.
-    # The source integrates in-scattering with independent screen/sky inputs.
-    scattering = custom(mat, """
+    # UE's Single Layer Water is an optical adapter. In the Dock source mode,
+    # preserve the recovered K as total extinction while splitting it between
+    # absorption and scattering. Otherwise adding scattering on top of K
+    # darkens the transmitted water beyond the native Beer coefficient.
+    albedo = custom(mat, """
 float BWHeight=P.z/1500.0;
 float DepthTint=clamp(abs(BWHeight-.5),.3,1.0);
-float3 Albedo=min(.95,Turbid.rgb*Turbid.a*DepthTint);
-return Absorb.rgb*Albedo/(1.0-Albedo);
-""", {"P": surface_position, "Absorb": absorption,
+return min(.95,Turbid.rgb*Turbid.a*DepthTint);
+""", {"P": surface_position,
         "Turbid": packed_parameter(mat, "SourceTurbidity", (0,.272,.6538,.7))}, FLOAT3)
+    source_fidelity = scalar(mat, "SourceFidelity", 0)
+    scattering = custom(mat, """
+return SourceFidelity>.5 ? K.rgb*Albedo : K.rgb*Albedo/(1.0-Albedo);
+""", {"K": absorption, "Albedo": albedo, "SourceFidelity": source_fidelity}, FLOAT3)
+    effective_absorption = custom(mat, """
+return SourceFidelity>.5 ? K.rgb*(1.0-Albedo) : K.rgb;
+""", {"K": absorption, "Albedo": albedo, "SourceFidelity": source_fidelity}, FLOAT3)
     connect(scattering, water, "ScatteringCoefficients")
-    connect(absorption, water, "AbsorptionCoefficients")
+    connect(effective_absorption, water, "AbsorptionCoefficients")
     connect(scalar(mat, "WaterPhaseG", .32), water, "PhaseG")
     connect(constant(mat, 1), water, "ColorScaleBehindWater")
     save_material(mat)

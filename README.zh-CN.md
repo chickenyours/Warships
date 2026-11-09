@@ -1,5 +1,11 @@
 # Warships 海战小样
 
+## 2026-11-09 原版海面对照
+
+默认海水从 Dock/Default 原版参数生成三层 FFT 波场，保留原版泡沫历史、Jacobian 波帽门限和受光合成；`-WaterPreset=Solomon` 可切换到 Solomon/Cloudy。修正了 HDR 天空立方体采样轴，使太阳方向与原版亮区对齐；源模式使用原版 Beckmann 日光闪烁、坡度矩菲涅尔和反射 mip 选择，并让 UE 水体吸收与散射的总衰减保持原版系数。`-SourceOpticsDebug=1/2/3/4/5` 分别查看太阳照度、最终闪烁、未乘菲涅尔的闪烁、天空反射和闪烁分布，正常游玩不需设置。
+
+当前只是原版公式与资产在 UE 场景中的对照移植：平面反射、折射、浑浊散射和次表面光仍有引擎适配，高俯视镜头的亮带与开阔海面白帽尚未达到参考图效果。试玩包保留本机，不随核心代码提交大体积资源与测试截图。
+
 ## 当前版本：相机与海面
 
 默认俯视模式：WASD 或鼠标移到屏幕边缘平移相机，G 将镜头中心带回本舰，Q/E 转动相机；右键海面下达航向，F/V 调整车钟，左键选火炮目标，空格齐射。M 切换跟舰视角。跟舰视角中，W/S 调车钟、A/D 打舵；按住右键让主炮暂时跟随镜头，点按左 Shift 进入抬高的水平瞄准镜并持续瞄准，再按一次退出。B 可单独切换望远镜，左键开炮。切入跟舰视角时光标回到画面中心。
@@ -30,9 +36,9 @@
 
 UE 5.7.1，入口地图 `/Game/Maps/Archipelago`。双击 `LaunchTrial.bat` 优先启动最新的 TacticalTrial 独立版，也可打开 `Warships.uproject` 后运行地图。海面、岛礁及敌舰在运行时生成。`PackageTacticalTrial.bat` 编译并打包当前工程至 `Dist/TacticalTrial`；`PackageTrial.bat` 是旧海水资产重建入口。
 
-当前独立版入口为 `Dist/TacticalTrial/Windows/Warships.exe`。复制试玩包时需要保留整个 `Windows` 文件夹。`LaunchTrial.bat` 首先选择 TacticalTrial；该包不存在时回退到 FineWaterTrial、DensityFoamTrial 等旧版，最后使用编辑器启动。此前版本保留在各自目录中。
+当前海面对照版入口为 `Dist/SourceDockTrial/Windows/Warships.exe`。复制试玩包时需要保留整个 `Windows` 文件夹。`LaunchTrial.bat` 优先选择 SourceDockTrial；该包不存在时回退到 TacticalTrial 等旧版，最后使用编辑器启动。使用 `PackageSourceDockTrial.bat` 重建并打包当前海面对照版；此前版本保留在各自目录中。
 
-默认海水为参考港口调整后的 Harbor。当前三层 FFT 域为 431/47/7 m，长浪波高 RMS 约 0.52 m，中短浪分别约 0.14/0.02 m；海浪时间倍率为 0.72。RMS 是波高统计量，不是最大浪高。`-WaterPreset=Dock` 同样选择 Harbor；`-WaterPreset=DockSource` 使用原 Dock 波谱，`-WaterPreset=Solomon` 使用所罗门群岛 Cloudy 波谱。各预设共用更新后的海面材质和 Demo 地图。原版参数证据见 `Research/ocean_v4/PORT.zh-CN.md`。
+默认海水使用原版 Dock/Default 预设的 150/25/7 m 三层 FFT 波段，并启用源公式对照模式；`-WaterPreset=Dock` 和 `-WaterPreset=DockSource` 与默认相同。`-WaterPreset=Solomon` 使用所罗门群岛 Cloudy 波谱；`-WaterPreset=Harbor` 切回此前的外观适配版，其 FFT 域为 431/47/7 m、时间倍率为 0.72。各预设共用 Demo 地图，泡沫和反射材质按模式切换。原版参数证据见 `Research/ocean_v4/PORT.zh-CN.md`。源模式仍有 UE 反射、透射和曝光适配，不能视为原版逐像素复刻。
 
 新版海面白沫由三层 FFT 的持续泡沫历史驱动分布和生灭，并按密度显露连续纹理中的薄膜、孔洞、分叉细丝与微泡。细、宽两层先独立显露，再按覆盖率合并；配对法线、粗糙度和反射同步变化。细网与法线选自用户提供的 SimulatedWater 资产，来源记录位于 `Assets/FoamDensity/provenance.json`。着色代码位于 `Tools/foam_density.hlsl`，本轮完整重建入口为 UE Python `Tools/prepare_detail_water.py`，其中会调用原密度泡沫重建流程。前版密度实现边界和参数见 `Research/FoamInvestigation_20261105/DENSITY_FOAM.zh-CN.txt`。
 
@@ -44,7 +50,7 @@ UE 5.7.1，入口地图 `/Game/Maps/Archipelago`。双击 `LaunchTrial.bat` 优�
 
 本轮完整说明及实际验证记录位于 `Research/FineWater_20261105/FINE_WATER.zh-CN.txt`，打包时复制为 `Docs/FINE_WATER.zh-CN.txt`。下面保留的历史验证记录属于各自版本；FineWaterTrial 的构建、实跑和截图结论以该报告为准。
 
-可在启动器后附加 `-FoamDebug=1/2/3/4/5` 查看历史量、标定密度、最终覆盖率、坡度和远景因子；`-FoamStyle=0` 查看原版双频纹理适配基线，默认 `-FoamStyle=1` 使用连续细网。`-NavalVisualTest -FoamEvolutionTest` 在固定相机下输出24张连续变化截图。参数 `FoamLow/High/Gain` 控制密度映射，`FoamTile` 以厘米控制细节周期，`FoamStrength/Normal` 控制白沫与微表面强度。
+可在启动器后附加 `-FoamDebug=1/2/3/4/5` 查看历史量、标定密度、最终覆盖率、坡度和远景因子。当前 Dock、Solomon 源模式默认 `-FoamStyle=0`，Harbor 外观适配版默认 `-FoamStyle=1`；可显式切换对照。`-NavalVisualTest -FoamEvolutionTest` 在固定相机下输出24张连续变化截图。Harbor 模式下，参数 `FoamLow/High/Gain` 控制密度映射，`FoamTile` 以厘米控制细节周期，`FoamStrength/Normal` 控制白沫与微表面强度。
 
 ## 旧版操作记录（以文首当前版本为准）
 
