@@ -9,9 +9,12 @@ class UAudioComponent;
 class UMaterialInstanceDynamic;
 class USpectralOceanComponent;
 class UTextureRenderTarget2D;
+class UTextureRenderTargetCube;
+class USceneCaptureComponentCube;
 class UStaticMeshComponent;
 class UOceanPlanarCaptureComponent;
 class ANavalShip;
+class ASkyLight;
 
 /** Runtime sea-trial environment. Wave sampling and the ocean shader share the same coefficients. */
 UCLASS()
@@ -27,6 +30,8 @@ public:
     static FVector WaterNormal(const FVector& Position, double Time);
     static double MaximumWaveHeight();
     static void ApplyWaterMaterial(UMaterialInstanceDynamic* Material);
+    /** Recapture the current sky dome for water reflection and ship ambient light. Call after weather changes. */
+    UFUNCTION(BlueprintCallable, Category="Naval|Ocean") void RefreshSkyLighting();
 
 private:
     void BuildOcean();
@@ -40,6 +45,10 @@ private:
     UPROPERTY(VisibleAnywhere) TObjectPtr<UAudioComponent> OceanAudio;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMaterial;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SourceSky;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneCaptureComponentCube> SkyCubeCapture;
+    UPROPERTY(Transient) TObjectPtr<UTextureRenderTargetCube> SkyCubeTarget;
+    UPROPERTY(Transient) TObjectPtr<ASkyLight> SkyLightActor;
+    int32 SkyCubeWarmupFrames = 0;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> FarWater;
     FVector FarWaterOffset = FVector::ZeroVector;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UOceanPlanarCaptureComponent> PlanarCapture;

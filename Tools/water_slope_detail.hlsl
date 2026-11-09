@@ -43,5 +43,28 @@ float2 Far=float2(1-smoothstep(300000.0,800000.0,Distance),
     DVariance+=Weight*Weight*max(0.0,M.zw-M.xy*M.xy);
 }
 Mean+=DMean;
+// Visual-only short-ripple adapter. The shipped sea_037 pixel shader binds
+// only the three FFT gradient/moment pairs, with no separate normal texture.
+// Reuse band 2 at a smaller world footprint to expose dense surface facets;
+// vertex displacement, CPU buoyancy and foam history keep the original 7 m
+// source band. Swapping axes breaks exact spatial overlap without inventing
+// a scrolling normal map. Explicit derivatives suppress distant aliasing.
+if (DetailStrength.z>.001)
+{
+    float RippleFrequency=clamp(DetailStrength.w,1.0,3.0);
+    float RippleGain=saturate(DetailStrength.z)*ShortAmplitude;
+    // WavePhase2.zw is the camera origin wrapped by the shorter ripple period.
+    // Keeping it separate from the source-band phase avoids a jump at each
+    // 7 m patch boundary when RippleFrequency is noninteger. The animated
+    // Grad2 content retains its original temporal evolution.
+    float2 RippleUV=(WaveP.xy/L.z).yx*RippleFrequency
+        +float2(WavePhase2.w,WavePhase2.z)+.5/256.0+float2(.37,.71);
+    float2 RippleDx=(DX/L.z).yx*RippleFrequency;
+    float2 RippleDy=(DY/L.z).yx*RippleFrequency;
+    float2 RippleSlope=Texture2DSampleGrad(Grad2,Grad0Sampler,RippleUV,RippleDx,RippleDy).yx;
+    float2 RippleMoment=Texture2DSampleGrad(M2,Grad0Sampler,RippleUV,RippleDx,RippleDy).yx;
+    Mean+=RippleSlope*RippleGain;
+    Variance+=RippleGain*RippleGain*max(0.0,RippleMoment-RippleSlope*RippleSlope);
+}
 float FFTBlend=saturate(200.0*max(length(DX/L.x),length(DY/L.x)));
 return float4(Mean,Mean*Mean+Variance*FFTBlend+DVariance);

@@ -140,7 +140,7 @@ def common_nodes(mat, textures):
               "View": expression(mat, unreal.MaterialExpressionCameraPositionWS),
               "Lengths": vector(mat, "PatchLengths", (30000, 6000, 700, 0)),
               "WavePhase01": packed_parameter(mat, "WavePhase01", (0, 0, 0, 0)),
-              "WavePhase2": vector(mat, "WavePhase2", (0, 0, 0, 0)),
+              "WavePhase2": packed_parameter(mat, "WavePhase2", (0, 0, 0, 0)),
               "T": scalar(mat, "WaveTime", 0.0),
               "Ship": vector(mat, "ShipPosition", (0, 0, 0, 0)),
               "Forward": vector(mat, "ShipForward", (1, 0, 0, 0)),
@@ -255,6 +255,17 @@ float3 ProbeDirection=normalize((NativeOptics ? float3(Ray.x,Ray.z,Ray.y)
                                               : float3(-Ray.y,Ray.z,Ray.x))
                                 +float3(0,1.e-6,0));
 float4 ProbeValue=TextureCubeSampleLevel(Probe,ProbeSampler,ProbeDirection,Mip);
+if (NativeOptics && LiveSkyCubeEnabled>.5)
+{
+    // UE cube auto-mips are box filtered, whereas the shipped source PMREM
+    // strongly suppresses the sun lobe at higher mip levels. Preserve the
+    // source PMREM at its recovered LOD; update only broad sky colour and
+    // radiance using the 4x4 mip from the current sky dome. Both low-frequency
+    // samples represent the same reflected world direction.
+    float3 LiveLow=TextureCubeSampleLevel(LiveSkyCube,ProbeSampler,normalize(Ray),6.0).rgb/RadianceUnits;
+    float3 SourceLow=TextureCubeSampleLevel(Probe,ProbeSampler,ProbeDirection,6.0).rgb;
+    ProbeValue.rgb=max(0.0,ProbeValue.rgb+LiveLow-SourceLow);
+}
 float3 Environment=ProbeValue.rgb;
 float4 Reflected=ProbeValue;
 float4 Captured=0;
@@ -363,7 +374,9 @@ if (NativeOptics)
     // Its packed SH(N) coefficients are not yet recovered. The source HDR probe
     // at its broadest populated mip is the explicit UE ambient adapter here.
     float3 FoamProbeDir=normalize(float3(N.x,N.z,N.y));
-    float3 FoamAmbient=TextureCubeSampleLevel(Probe,ProbeSampler,FoamProbeDir,6.0).rgb;
+    float3 FoamAmbient=LiveSkyCubeEnabled>.5
+        ? TextureCubeSampleLevel(LiveSkyCube,ProbeSampler,normalize(N),6.0).rgb/RadianceUnits
+        : TextureCubeSampleLevel(Probe,ProbeSampler,FoamProbeDir,6.0).rgb;
     float FoamSunFacing=saturate(dot(N,L));
     float FoamRetro=pow(saturate(dot(reflect(V,N),-L)),1.624505);
     float3 FoamLit=max(FoamAmbient,.001)*.427748
@@ -376,6 +389,8 @@ return float4(Water*(1-Foam)*RadianceUnits,F);
         "Lengths": nodes["Lengths"], "Grad0": nodes["Grad0"],
         "Foam": foam,
         "Probe": texture_object(mat, "SourceReflectionProbe", probe),
+        "LiveSkyCube": texture_object(mat, "LiveSkyCube", probe),
+        "LiveSkyCubeEnabled": scalar(mat, "LiveSkyCubeEnabled", 0),
         "SunVector": vector(mat, "SourceSunVector", (-.58,-.53,.62,0)),
         "SunIlluminance": solar_illuminance,
         "SolarColor": vector(mat, "SourceSolarColor", (3,3,3,1)),

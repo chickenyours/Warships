@@ -315,9 +315,18 @@ void USpectralOceanComponent::ApplyAppearance(UMaterialInstanceDynamic* Material
     Material->SetVectorParameterValue(TEXT("SourceFoamSurface"), Profile->FoamSurface);
     Material->SetScalarParameterValue(TEXT("SourceFoamHats"), Profile->FoamHats);
     Material->SetVectorParameterValue(TEXT("FoamFilaments"), Profile->FoamFilaments);
-    Material->SetScalarParameterValue(TEXT("WindRippleStrength"), bSourceProfile ? 0.f : Profile->WindRippleStrength);
+    // Material-only detail: preserve the source FFT displacement and physics.
+    // The source shader has no independent normal map; reuse its third FFT
+    // gradient at a denser footprint so visual scale can be A/B checked.
+    float RippleStrength = bSourceProfile ? .35f : 0.f;
+    float RippleFrequency = bSourceProfile ? 2.f : 1.f;
+    FParse::Value(FCommandLine::Get(), TEXT("RippleStrength="), RippleStrength);
+    FParse::Value(FCommandLine::Get(), TEXT("RippleFrequency="), RippleFrequency);
+    RippleStrength = FMath::Clamp(RippleStrength, 0.f, 1.f);
+    RippleFrequency = FMath::Clamp(RippleFrequency, 1.f, 3.f);
     Material->SetVectorParameterValue(TEXT("WaterDetailStrength"), bSourceProfile
-        ? FLinearColor::Black : FLinearColor(.32f, .10f, 0.f, 0.f));
+        ? FLinearColor(0.f, 0.f, RippleStrength, RippleFrequency)
+        : FLinearColor(.32f, .10f, 0.f, 0.f));
     Material->SetScalarParameterValue(TEXT("SolarGlitterGain"), bSourceProfile ? 1.f : 4.8f);
     Material->SetScalarParameterValue(TEXT("SourceFidelity"), bSourceProfile ? 1.f : 0.f);
     float SourceOpticsDebug = 0.f;

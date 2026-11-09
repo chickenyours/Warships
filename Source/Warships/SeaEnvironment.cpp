@@ -11,6 +11,7 @@
 #include "ProceduralMeshComponent.h"
 #include "KismetProceduralMeshLibrary.h"
 #include "Components/AudioComponent.h"
+#include "Components/SceneCaptureComponentCube.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -23,6 +24,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Engine/TextureRenderTargetCube.h"
 #include "Engine/TextureCube.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -82,6 +84,12 @@ ASeaEnvironment::ASeaEnvironment()
     OceanAudio->bAllowSpatialization = false;
     PlanarCapture = CreateDefaultSubobject<UOceanPlanarCaptureComponent>(TEXT("OceanPlanarCapture"));
     PlanarCapture->SetupAttachment(RootComponent);
+    SkyCubeCapture = CreateDefaultSubobject<USceneCaptureComponentCube>(TEXT("OceanSkyCapture"));
+    SkyCubeCapture->SetupAttachment(RootComponent);
+    SkyCubeCapture->bCaptureEveryFrame = false;
+    SkyCubeCapture->bCaptureOnMovement = false;
+    SkyCubeCapture->CaptureSource = SCS_SceneColorHDR;
+    SkyCubeCapture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
 }
 
 double ASeaEnvironment::WaterHeight(const FVector& Position, double Time)
@@ -116,11 +124,12 @@ void ASeaEnvironment::ApplyWaterMaterial(UMaterialInstanceDynamic* Material)
     {
         // Preserve each FFT band's world phase in double precision, then let
         // camera-relative shader coordinates stay small even after long travel.
-        auto Phase = [&CameraPosition, Spectrum](int32 Band)
+        auto Phase = [&CameraPosition, Spectrum](int32 Band, double Frequency)
         {
-            const double Length = Spectrum->Profile->Bands.IsValidIndex(Band)
+            const double BaseLength = Spectrum->Profile->Bands.IsValidIndex(Band)
                 ? FMath::Max(1., double(Spectrum->Profile->Bands[Band].PatchLength)
                     * Spectrum->Profile->SpectrumUnitCentimeters) : 1.;
+            const double Length = FMath::Max(1., BaseLength / Frequency);
             auto UnitPhase = [Length](double Coordinate)
             {
                 const double Wrapped = FMath::Fmod(Coordinate, Length) / Length;
@@ -128,9 +137,15 @@ void ASeaEnvironment::ApplyWaterMaterial(UMaterialInstanceDynamic* Material)
             };
             return FVector2f(UnitPhase(CameraPosition.X), UnitPhase(CameraPosition.Y));
         };
-        const FVector2f Long = Phase(0), Medium = Phase(1), Short = Phase(2);
+        float RippleFrequency = 2.f;
+        FParse::Value(FCommandLine::Get(), TEXT("RippleFrequency="), RippleFrequency);
+        RippleFrequency = FMath::Clamp(RippleFrequency, 1.f, 3.f);
+        const FVector2f Long = Phase(0, 1.), Medium = Phase(1, 1.), Short = Phase(2, 1.);
+        // A separate wrapped origin keeps noninteger short-ripple frequencies
+        // continuous as the camera travels across the source 7 m FFT patch.
+        const FVector2f Ripple = Phase(2, RippleFrequency);
         Phase01 = FLinearColor(Long.X, Long.Y, Medium.X, Medium.Y);
-        Phase2 = FLinearColor(Short.X, Short.Y, 0, 0);
+        Phase2 = FLinearColor(Short.X, Short.Y, Ripple.X, Ripple.Y);
     }
     Material->SetVectorParameterValue(TEXT("WavePhase01"), Phase01);
     Material->SetVectorParameterValue(TEXT("WavePhase2"), Phase2);
@@ -154,6 +169,7 @@ void ASeaEnvironment::BeginPlay()
     BuildOcean();
     BuildIsland();
     BuildLighting();
+    RefreshSkyLighting();
     UPrimitiveComponent* Exclusions[] = {Ocean, FarWater, Shoreline, SourceSky};
     PlanarCapture->SetExcludedPrimitives(Exclusions);
     if (USoundWave* Sound = LoadObject<USoundWave>(nullptr, TEXT("/Game/Naval/Audio/ocean.ocean")))
@@ -337,6 +353,7 @@ void ASeaEnvironment::BuildLighting()
     AtmosphereActor->AddInstanceComponent(Atmosphere);
     Atmosphere->RegisterComponent();
     ASkyLight* Sky = GetWorld()->SpawnActor<ASkyLight>();
+    SkyLightActor = Sky;
     Sky->GetLightComponent()->SetMobility(EComponentMobility::Movable);
     if (Profile && Profile->ReflectionProbe)
     {
@@ -384,6 +401,54 @@ void ASeaEnvironment::BuildLighting()
     Post->Settings.BloomIntensity = .28f;
     Post->Settings.bOverride_MotionBlurAmount = true;
     Post->Settings.MotionBlurAmount = 0.f;
+}
+
+void ASeaEnvironment::RefreshSkyLighting()
+{
+    const UOceanSpectrumProfile* Profile = SpectralOcean ? SpectralOcean->Profile : nullptr;
+    if (!Profile || !Profile->ReflectionProbe || !SourceSky || !OceanMaterial || !SkyCubeCapture || !SkyLightActor)
+        return;
+
+    // The source water samples a runtime PMREM. Capture the current sky dome
+    // once per weather change; its imported source cube remains the fallback.
+    if (!SkyCubeTarget)
+    {
+        SkyCubeTarget = NewObject<UTextureRenderTargetCube>(this, NAME_None, RF_Transient);
+        SkyCubeTarget->ClearColor = FLinearColor::Black;
+        SkyCubeTarget->bHDR = true;
+        SkyCubeTarget->OverrideFormat = PF_FloatRGBA;
+        SkyCubeTarget->bForceLinearGamma = true;
+        SkyCubeTarget->bAutoGenerateMips = true;
+        SkyCubeTarget->MipsSamplerFilter = TF_Trilinear;
+        SkyCubeTarget->Filter = TF_Trilinear;
+        SkyCubeTarget->InitAutoFormat(256);
+        SkyCubeTarget->UpdateResourceImmediate(true);
+        SkyCubeCapture->TextureTarget = SkyCubeTarget;
+    }
+    SkyCubeCapture->ClearShowOnlyComponents();
+    SkyCubeCapture->ShowOnlyComponent(SourceSky);
+    if (APlayerController* Player = GetWorld()->GetFirstPlayerController())
+    {
+        FVector Eye;
+        FRotator Rotation;
+        Player->GetPlayerViewPoint(Eye, Rotation);
+        SourceSky->SetWorldLocation(Eye);
+    }
+    const FVector SkyCenter = SourceSky->GetComponentLocation();
+    SkyCubeCapture->SetWorldLocation(SkyCenter);
+    SkyLightActor->SetActorLocation(SkyCenter);
+    SkyCubeCapture->CaptureScene();
+    OceanMaterial->SetTextureParameterValue(TEXT("LiveSkyCube"), SkyCubeTarget);
+    SkyCubeWarmupFrames = 3;
+
+    USkyLightComponent* Sky = SkyLightActor->GetLightComponent();
+    Sky->SourceType = SLS_CapturedScene;
+    Sky->bCaptureEmissiveOnly = true;
+    // The sky dome already emits source radiance multiplied by 2^13.2.
+    Sky->SetIntensity(Profile->AmbientMultiplier);
+    Sky->RecaptureSky();
+    UE_LOG(LogTemp, Display, TEXT("OCEAN_SKY_CAPTURE requested size=256 mips=%d source=%s"),
+        SkyCubeTarget->GetNumMips(), *Profile->SourcePreset.ToString());
 }
 
 void ASeaEnvironment::UpdateLocalWater(const ANavalShip& Ship, float DeltaSeconds)
@@ -484,6 +549,11 @@ void ASeaEnvironment::UpdateLocalWater(const ANavalShip& Ship, float DeltaSecond
 void ASeaEnvironment::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (SkyCubeWarmupFrames > 0 && --SkyCubeWarmupFrames == 0 && OceanMaterial)
+    {
+        OceanMaterial->SetScalarParameterValue(TEXT("LiveSkyCubeEnabled"), 1.f);
+        UE_LOG(LogTemp, Display, TEXT("OCEAN_SKY_CAPTURE active"));
+    }
     static const bool bFrameProfile = FParse::Param(FCommandLine::Get(), TEXT("NavalFrameProfile"));
     if (bFrameProfile && GetWorld()->GetTimeSeconds() > 5.f)
     {
