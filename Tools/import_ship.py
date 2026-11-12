@@ -6,6 +6,7 @@ the staged project. Imported mesh bounds are checked before saving the definitio
 from pathlib import Path
 import json
 import re
+import runpy
 import unreal
 
 asset_library = getattr(unreal, 'NavalAssetLibrary', None)
@@ -140,6 +141,8 @@ ASSETS.save_loaded_asset(definition)
 # materials lose source alpha-test semantics and retain stale nodes on reimport.
 textures = {}
 for path in sorted((SOURCE / 'Textures').glob('*.png')):
+    if path.stem.endswith('_mg'):
+        continue
     texture = import_texture(path, DESTINATION + '/Textures')
     if path.stem.endswith('_n'):
         # BC5 stores signed tangent X/Y and reconstructs positive Z. The source
@@ -152,54 +155,7 @@ for path in sorted((SOURCE / 'Textures').glob('*.png')):
     ASSETS.save_loaded_asset(texture)
     textures[path.name] = texture
 
-editing = unreal.MaterialEditingLibrary
-materials = {}
-for name, record in manifest['materials'].items():
-    path = DESTINATION + '/' + name
-    material = ASSETS.load_asset(path)
-    if material is None:
-        material = TOOLS.create_asset(name, DESTINATION, unreal.Material, unreal.MaterialFactoryNew())
-    if not isinstance(material, unreal.Material):
-        raise RuntimeError('Expected a Material at ' + path)
-    editing.delete_all_material_expressions(material)
-    mode = record['mode']
-    material.set_editor_property('two_sided', mode in ('masked', 'glass'))
-    material.set_editor_property('blend_mode', {
-        'opaque': unreal.BlendMode.BLEND_OPAQUE,
-        'masked': unreal.BlendMode.BLEND_MASKED,
-        'glass': unreal.BlendMode.BLEND_TRANSLUCENT,
-    }[mode])
-    material.set_editor_property('opacity_mask_clip_value', 0.35)
-    color = editing.create_material_expression(material, unreal.MaterialExpressionTextureSample)
-    color.set_editor_property('texture', textures[record['texture']])
-    color.set_editor_property('sampler_type', unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
-    editing.connect_material_property(color, 'RGB', unreal.MaterialProperty.MP_BASE_COLOR)
-    if mode == 'masked':
-        editing.connect_material_property(color, 'A', unreal.MaterialProperty.MP_OPACITY_MASK)
-    if mode == 'glass':
-        opacity = editing.create_material_expression(material, unreal.MaterialExpressionConstant)
-        opacity.set_editor_property('r', 0.22)
-        editing.connect_material_property(opacity, '', unreal.MaterialProperty.MP_OPACITY)
-    metallic = editing.create_material_expression(material, unreal.MaterialExpressionConstant)
-    metallic.set_editor_property('r', 0.2 if mode == 'opaque' else 0.0)
-    roughness = editing.create_material_expression(material, unreal.MaterialExpressionConstant)
-    roughness.set_editor_property('r', 0.55 if mode != 'glass' else 0.12)
-    editing.connect_material_property(metallic, '', unreal.MaterialProperty.MP_METALLIC)
-    editing.connect_material_property(roughness, '', unreal.MaterialProperty.MP_ROUGHNESS)
-    source_name = record['source_material']
-    normal_name = None
-    if source_name.startswith('SHIPMAT_PBS_DeckHouse'):
-        normal_name = 'GSB017_Gneisenau_1943_DeckHouse_n.png'
-    elif source_name.startswith('SHIPMAT_PBS_Hull'):
-        normal_name = 'GSB017_Gneisenau_1943_Hull_n.png'
-    if normal_name in textures:
-        sample = editing.create_material_expression(material, unreal.MaterialExpressionTextureSample)
-        sample.set_editor_property('texture', textures[normal_name])
-        sample.set_editor_property('sampler_type', unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
-        editing.connect_material_property(sample, 'RGB', unreal.MaterialProperty.MP_NORMAL)
-    editing.recompile_material(material)
-    ASSETS.save_loaded_asset(material)
-    materials[name] = material
+materials = runpy.run_path(str(ROOT / 'Tools' / 'ship_materials.py'))['build_materials'](manifest, textures)
 
 warned_imported_slot_readonly = False
 for name, mesh in imported_meshes.items():

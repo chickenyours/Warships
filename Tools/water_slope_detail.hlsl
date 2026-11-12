@@ -1,22 +1,59 @@
 float3 L=max(Lengths.xyz,1.0);
-float2 DX=ddx(WaveP.xy), DY=ddy(WaveP.xy);
-float2 U0=WaveP.xy/L.x+WavePhase01.xy+.5/256.0;
-float2 U1=WaveP.xy/L.y+WavePhase01.zw+.5/256.0;
-float2 U2=WaveP.xy/L.z+WavePhase2.xy+.5/256.0;
-float Warp=Extra.z*saturate((length(View.xyz-P.xyz)/1500.0-8.0)/42.0);
-U0+=Warp*float2(sin(U0.y*Extra.w),cos(U0.x*Extra.w));
-U1+=Warp*float2(sin(U1.y*Extra.w),cos(U1.x*Extra.w));
-U2+=Warp*float2(sin(U2.y*Extra.w),cos(U2.x*Extra.w));
-float2 A=Texture2DSampleGrad(Grad0,Grad0Sampler,U0,DX/L.x,DY/L.x).xy;
-float2 B=Texture2DSampleGrad(Grad1,Grad0Sampler,U1,DX/L.y,DY/L.y).xy;
-float2 C=Texture2DSampleGrad(Grad2,Grad0Sampler,U2,DX/L.z,DY/L.z).xy;
-float2 SA=Texture2DSampleGrad(M0,Grad0Sampler,U0,DX/L.x,DY/L.x).xy;
-float2 SB=Texture2DSampleGrad(M1,Grad0Sampler,U1,DX/L.y,DY/L.y).xy;
-float2 SC=Texture2DSampleGrad(M2,Grad0Sampler,U2,DX/L.z,DY/L.z).xy;
+float2 DX=ddx(WarpP.xy), DY=ddy(WarpP.xy);
+float2 U0=WaveUV0, U1=WaveUV1, U2=WaveUV2;
+// sea_012 writes the coarse derivatives of the undisplaced water position
+// into the prepass. sea_037 scales those same derivatives for each lookup.
+float2 X0=SourceFidelity>.5 ? WaveFootprint.xy/L.x : ddx(U0);
+float2 Y0=SourceFidelity>.5 ? WaveFootprint.zw/L.x : ddy(U0);
+float2 X1=SourceFidelity>.5 ? WaveFootprint.xy/L.y : ddx(U1);
+float2 Y1=SourceFidelity>.5 ? WaveFootprint.zw/L.y : ddy(U1);
+float2 X2=SourceFidelity>.5 ? WaveFootprint.xy/L.z : ddx(U2);
+float2 Y2=SourceFidelity>.5 ? WaveFootprint.zw/L.z : ddy(U2);
+float2 A=Texture2DSampleGrad(Grad0,Grad0Sampler,U0,X0,Y0).xy;
+float2 B=Texture2DSampleGrad(Grad1,Grad0Sampler,U1,X1,Y1).xy;
+// sea_049 uses 2x anisotropy for the long/medium gradients, 4x for the
+// short gradient, and a separate trilinear sampler for the moments.
+float2 C=Texture2DSampleGrad(Grad2,Grad2Sampler,U2,X2,Y2).xy;
+float3 SA=Texture2DSampleGrad(M0,M0Sampler,U0,X0,Y0).xyz;
+float3 SB=Texture2DSampleGrad(M1,M0Sampler,U1,X1,Y1).xyz;
+float3 SC=Texture2DSampleGrad(M2,M0Sampler,U2,X2,Y2).xyz;
 float ShortAmplitude=max(Amplitude,Extra.x);
-float2 Mean=(A+B)*Amplitude+C*ShortAmplitude;
-float2 Variance=Amplitude*Amplitude*max(0.0,SA+SB-A*A-B*B)
-    +ShortAmplitude*ShortAmplitude*max(0.0,SC-C*C);
+float2 Long0=A*Amplitude;
+float2 Long1=B*Amplitude;
+float2 Short=C*ShortAmplitude;
+float2 LongSum=Long0+Long1;
+float2 Mean=LongSum+Short;
+float Footprint=saturate(200.0*max(length(X0),length(Y0)));
+float2 FilteredVariance;
+float CrossVariance=0.0;
+CrossMoment=Mean.x*Mean.y;
+if (SourceFidelity>.5)
+{
+    // sea_037: the local deformation changes the mean normal only. The
+    // sampled second moment and its cross terms are from the three FFT bands.
+    float2 LocalUV=(WaveP.xy-LocalDomainRelative.xy)/LocalDomainRelative.z+.5;
+    if (all(LocalUV>=0.0) && all(LocalUV<=1.0))
+    {
+        float2 LocalNormal=Texture2DSampleLevel(LocalField,LocalFieldSampler,LocalUV,0).ba;
+        Mean-=clamp(LocalNormal,-.5,.5);
+    }
+    float2 RawSecond=Amplitude*Amplitude*(SA.xy+SB.xy)+ShortAmplitude*ShortAmplitude*SC.xy
+        +2.0*Long0*Long1+2.0*LongSum*Short;
+    float RawCross=Amplitude*Amplitude*(SA.z+SB.z)+ShortAmplitude*ShortAmplitude*SC.z
+        +dot(Long0,Long1.yx)+dot(LongSum,Short.yx);
+    float2 Second=max(0.0,lerp(Mean*Mean,RawSecond,Footprint));
+    CrossMoment=lerp(Mean.x*Mean.y,RawCross,Footprint);
+    if (!any(DetailStrength.xyz>.001))
+        return float4(Mean,Second);
+    FilteredVariance=Second-Mean*Mean;
+    CrossVariance=CrossMoment-Mean.x*Mean.y;
+}
+else
+{
+    float2 LongVariance=Amplitude*Amplitude*max(0.0,SA.xy-A*A+SB.xy-B*B);
+    float2 ShortVariance=ShortAmplitude*ShortAmplitude*max(0.0,SC.xy-C*C);
+    FilteredVariance=(LongVariance+ShortVariance)*Footprint;
+}
 
 // Independent asset-derived slope field, not a resampled clone of FFT band 2.
 // Four phases at the larger scale and two at the small scale. All use the same
@@ -38,7 +75,7 @@ float2 Far=float2(1-smoothstep(300000.0,800000.0,Distance),
     else if(I==4){Offset=float2(.272,.618);Velocity=float2(.0085,-.005);Scale=790;Weight=.5*DetailStrength.y*Far.y;}
     else {Offset=float2(.739,.127);Velocity=float2(-.006,.009);Scale=790;Weight=.5*DetailStrength.y*Far.y;}
     float2 UV=P.xy/Scale+Offset+T*Velocity;
-    float4 M=Texture2DSampleGrad(DetailMoments,Grad0Sampler,UV,DX/Scale,DY/Scale);
+    float4 M=Texture2DSampleGrad(DetailMoments,Grad0Sampler,UV,ddx(UV),ddy(UV));
     DMean+=Weight*M.xy;
     DVariance+=Weight*Weight*max(0.0,M.zw-M.xy*M.xy);
 }
@@ -57,14 +94,15 @@ if (DetailStrength.z>.001)
     // Keeping it separate from the source-band phase avoids a jump at each
     // 7 m patch boundary when RippleFrequency is noninteger. The animated
     // Grad2 content retains its original temporal evolution.
-    float2 RippleUV=(WaveP.xy/L.z).yx*RippleFrequency
+    float2 RippleUV=(WarpP.xy/L.z).yx*RippleFrequency
         +float2(WavePhase2.w,WavePhase2.z)+.5/256.0+float2(.37,.71);
     float2 RippleDx=(DX/L.z).yx*RippleFrequency;
     float2 RippleDy=(DY/L.z).yx*RippleFrequency;
     float2 RippleSlope=Texture2DSampleGrad(Grad2,Grad0Sampler,RippleUV,RippleDx,RippleDy).yx;
     float2 RippleMoment=Texture2DSampleGrad(M2,Grad0Sampler,RippleUV,RippleDx,RippleDy).yx;
     Mean+=RippleSlope*RippleGain;
-    Variance+=RippleGain*RippleGain*max(0.0,RippleMoment-RippleSlope*RippleSlope);
+    float2 RippleVariance=RippleGain*RippleGain*max(0.0,RippleMoment-RippleSlope*RippleSlope);
+    FilteredVariance+=RippleVariance*Footprint;
 }
-float FFTBlend=saturate(200.0*max(length(DX/L.x),length(DY/L.x)));
-return float4(Mean,Mean*Mean+Variance*FFTBlend+DVariance);
+CrossMoment=Mean.x*Mean.y+CrossVariance;
+return float4(Mean,max(0.0,Mean*Mean+FilteredVariance+DVariance));

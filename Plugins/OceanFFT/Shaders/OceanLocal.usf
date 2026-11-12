@@ -69,13 +69,14 @@ void PropagateCS(uint3 Id : SV_DispatchThreadID)
     float SpeedSquaredOverCellSquared = 1.561310 * 3.5 * 3.5;
     float Dt = min(DeltaSeconds, .037);
     float Velocity = State.y + Dt * Laplacian * SpeedSquaredOverCellSquared;
-    Velocity *= 1 - min(1.0, Laplacian * .05);
+    float DampingDt = min(DeltaSeconds, .05);
+    Velocity *= 1 - min(1.0, DampingDt * .05);
     float2 UV = (float2(P) + .5) / Resolution;
     float Border = 1 - .1 * saturate((max(abs(UV.x-.5),abs(UV.y-.5)) - .45) * 20.0);
     Velocity *= Border;
     float Obstacle = saturate(ObstacleInput.Load(int3(P,0)));
     float Height = Border * (Obstacle * State.x + Dt * Velocity);
-    if (max(max(abs(Left),abs(Right)), max(max(abs(Up),abs(Down)),abs(Height))) > .1)
+    if (max(max(abs(Left),abs(Right)), max(abs(Up),abs(Down))) > .1)
         Velocity *= .1;
     PropagatedOutput[P] = float2(Height, Velocity);
 }
@@ -91,5 +92,5 @@ void GradientCS(uint3 Id : SV_DispatchThreadID)
     float Up = PropagatedState.Load(int3(P.x,max(P.y-1,0),0)).x;
     float Down = PropagatedState.Load(int3(P.x,min(P.y+1,MaxIndex),0)).x;
     float2 State = PropagatedState.Load(int3(P,0));
-    LocalWaterOutput[P] = float4(State, float2(Left-Right,Up-Down) / CellSize);
+    LocalWaterOutput[P] = float4(State, float2(Left-Right,Up-Down) / (2.0 * CellSize));
 }

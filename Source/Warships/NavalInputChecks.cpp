@@ -55,6 +55,9 @@ namespace
         FVector BeforeMoveShip = FVector::ZeroVector;
         double ExpectedMouseYaw = 0.;
         double OldTacticalYaw = 0.;
+        double NearSightHeight = 0.;
+        double NearSightRange = 0.;
+        double FarSightRange = 0.;
         float OldLockedRudder = 0.f;
     };
 
@@ -69,6 +72,15 @@ namespace
     {
         Send(State, Key, IE_Pressed, 1.f);
         State.PendingKeyReleases.AddUnique(Key);
+    }
+
+    void DragSightYaw(FNavalInputState& State, double Degrees)
+    {
+        FInputAxisProperties Axis;
+        State.Controller->PlayerInput->GetAxisProperties(EKeys::MouseX, Axis);
+        const double OpticalScale = FMath::Tan(FMath::DegreesToRadians(State.Ship->Camera->FieldOfView * .5))
+            / FMath::Tan(FMath::DegreesToRadians(37.5));
+        Send(State, EKeys::MouseX, IE_Axis, Degrees / (.13332 * OpticalScale * Axis.Sensitivity));
     }
 
     void Add(FNavalInputState& State, const FString& Name,
@@ -108,6 +120,19 @@ namespace
         return FString();
     }
 
+    FString CheckSightProjection(const FNavalInputState& State)
+    {
+        const FVector ToAim = State.Ship->FireControl->AimPoint - State.Ship->Camera->GetComponentLocation();
+        const FVector View = State.Ship->Camera->GetForwardVector();
+        if (FVector::DotProduct(ToAim, View) <= 0.) return TEXT("gun aim is behind the camera");
+        return ExpectNear(TEXT("crosshair to aim point"), FVector::CrossProduct(ToAim, View).Size(), 0., 120.);
+    }
+
+    FVector TacticalFocus(const FNavalInputState& State)
+    {
+        return State.Ship->CameraArm->GetComponentLocation() + State.Ship->CameraArm->TargetOffset;
+    }
+
     void BuildSteps(FNavalInputState& State)
     {
         Add(State, TEXT("initial STOP and navigation camera"), [](FNavalInputState&) {}, [](FNavalInputState& S)
@@ -115,6 +140,25 @@ namespace
             if (S.Ship->Motion->Gear != 0) return FString(TEXT("initial gear is not STOP"));
             return CheckScope(S, false, 1.f);
         }, .25);
+        Add(State, TEXT("H collapses the Demo controls"), [](FNavalInputState& S) { Tap(S, EKeys::H); },
+            [](FNavalInputState& S)
+            {
+                return !S.Controller->IsControlHelpExpanded() ? FString() : FString(TEXT("controls stayed expanded"));
+            });
+        if (FParse::Param(FCommandLine::Get(), TEXT("NavalSightCapture")))
+            Add(State, TEXT("capture collapsed Demo controls"), [](FNavalInputState&)
+            {
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("NavalHelpCollapsed.png"), false, false);
+            }, [](FNavalInputState&)
+            {
+                return IFileManager::Get().FileSize(*(FPaths::ProjectSavedDir() / TEXT("NavalHelpCollapsed.png"))) > 0
+                    ? FString() : FString(TEXT("collapsed help screenshot was not written"));
+            }, .7);
+        Add(State, TEXT("H reopens the Demo controls"), [](FNavalInputState& S) { Tap(S, EKeys::H); },
+            [](FNavalInputState& S)
+            {
+                return S.Controller->IsControlHelpExpanded() ? FString() : FString(TEXT("controls stayed collapsed"));
+            });
         Add(State, TEXT("dispersion envelope expands with range"), [](FNavalInputState&) {}, [](FNavalInputState& S)
         {
             const UShipDefinition& Definition = *S.Ship->Definition;
@@ -164,13 +208,24 @@ namespace
             return ExpectNear(TEXT("parked turret yaw"), S.Ship->FireControl->Guns[0].YawPivot->GetRelativeRotation().Yaw,
                 S.OldTacticalYaw, .01);
         }, .25);
+        if (FParse::Param(FCommandLine::Get(), TEXT("NavalSightCapture")))
+            Add(State, TEXT("capture main-view sector and battery bearings"), [](FNavalInputState&)
+            {
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("NavalMainSight.png"), false, false);
+            }, [](FNavalInputState&)
+            {
+                return IFileManager::Get().FileSize(*(FPaths::ProjectSavedDir() / TEXT("NavalMainSight.png"))) > 0
+                    ? FString() : FString(TEXT("main sight screenshot was not written"));
+            }, .7);
         Add(State, TEXT("RMB hold enables main gun tracking"), [](FNavalInputState& S)
         {
             Send(S, EKeys::RightMouseButton, IE_Pressed, 1.f);
         }, [](FNavalInputState& S)
         {
-            return S.Ship->FireControl->bAimEnabled ? FString() : FString(TEXT("RMB did not enable aiming"));
-        }, .25);
+            if (!S.Ship->FireControl->bAimEnabled) return FString(TEXT("RMB did not enable aiming"));
+            if (S.Ship->Camera->FieldOfView >= 70.f) return FString(TEXT("RMB did not narrow the view"));
+            return CheckSightProjection(S);
+        }, .5);
         Add(State, TEXT("RMB release parks main guns"), [](FNavalInputState& S)
         {
             Send(S, EKeys::RightMouseButton, IE_Released, 0.f);
@@ -196,8 +251,62 @@ namespace
             if (!S.Ship->FireControl->bAimEnabled) return FString(TEXT("Shift release stopped latched aim"));
             return CheckScope(S, true, 3.5f);
         }, .2);
+        Add(State, TEXT("near scope is aligned to its actual aim point"), [](FNavalInputState& S)
+            {
+                Send(S, EKeys::MouseX, IE_Axis, -17000.f); // look out to sea for the range tests
+            },
+            [](FNavalInputState& S)
+            {
+                S.NearSightHeight = S.Ship->CameraArm->GetRelativeLocation().Z;
+                S.NearSightRange = FVector::Dist2D(S.Ship->FireControl->AimPoint, S.Ship->GetActorLocation());
+                return CheckSightProjection(S);
+            });
+        Add(State, TEXT("distant aim adjusts sight height and still centers the aim point"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::MouseY, IE_Axis, 12000.f);
+        }, [](FNavalInputState& S)
+        {
+            const double Range = FVector::Dist2D(S.Ship->FireControl->AimPoint, S.Ship->GetActorLocation());
+            const double Height = S.Ship->CameraArm->GetRelativeLocation().Z;
+            S.FarSightRange = Range;
+            UE_LOG(LogTemp, Display, TEXT("NAVAL_SIGHT_RANGE near_cm=%.1f far_cm=%.1f near_height=%.1f far_height=%.1f"),
+                S.NearSightRange, Range, S.NearSightHeight, Height);
+            if (Range < S.NearSightRange + 50000. || Height < S.NearSightHeight + 6000.)
+                return FString(TEXT("distant sight height or aim range failed to increase"));
+            return CheckSightProjection(S);
+        }, .85);
+        Add(State, TEXT("small pitch input makes a fine correction at long range"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::MouseY, IE_Axis, -150.f);
+        }, [](FNavalInputState& S)
+        {
+            const double Range = FVector::Dist2D(S.Ship->FireControl->AimPoint, S.Ship->GetActorLocation());
+            const double Correction = S.FarSightRange - Range;
+            UE_LOG(LogTemp, Display, TEXT("NAVAL_SIGHT_CORRECTION cm=%.1f"), Correction);
+            if (Correction < 500. || Correction > 10000.)
+                return FString(TEXT("long-range correction is outside the precision band"));
+            return CheckSightProjection(S);
+        }, .65);
+        Add(State, TEXT("prepare a long-range upward drag"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::MouseY, IE_Axis, -1000.f);
+        }, [](FNavalInputState& S)
+        {
+            S.FarSightRange = FVector::Dist2D(S.Ship->FireControl->AimPoint, S.Ship->GetActorLocation());
+            return CheckSightProjection(S);
+        }, .6);
+        Add(State, TEXT("a deliberate upward drag moves through the far range faster"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::MouseY, IE_Axis, 150.f);
+        }, [](FNavalInputState& S)
+        {
+            const double Advance = FVector::Dist2D(S.Ship->FireControl->AimPoint, S.Ship->GetActorLocation()) - S.FarSightRange;
+            UE_LOG(LogTemp, Display, TEXT("NAVAL_SIGHT_FAST_DRAG cm=%.1f"), Advance);
+            if (Advance < 10500.) return FString(TEXT("long-range upward drag was too slow"));
+            return CheckSightProjection(S);
+        }, .65);
         if (FParse::Param(FCommandLine::Get(), TEXT("NavalSightCapture")))
-            Add(State, TEXT("capture elevated horizontal sight"), [](FNavalInputState&)
+            Add(State, TEXT("capture narrowed scope sector and battery bearings"), [](FNavalInputState&)
             {
                 FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("NavalScopeSight.png"), false, false);
             }, [](FNavalInputState&)
@@ -246,29 +355,71 @@ namespace
             }, 0., 1);
 
         Add(State, TEXT("M enters tactical mode"), [](FNavalInputState& S) { Tap(S, EKeys::M); },
-            [](FNavalInputState& S) { return S.Controller->bTacticalMode ? FString() : FString(TEXT("M did not switch to tactical mode")); }, .15);
+            [](FNavalInputState& S)
+            {
+                if (!S.Controller->IsTacticalCameraFollowing()) return FString(TEXT("M did not enable tactical follow"));
+                return !S.Ship->FireControl->bAimEnabled ? FString() : FString(TEXT("idle tactical view started aiming"));
+            }, .15);
+        Add(State, TEXT("clicking the tactical help header collapses it without aiming"), [](FNavalInputState& S)
+        {
+            int32 Width = 0, Height = 0;
+            S.Controller->GetViewportSize(Width, Height);
+            const FVector2D Center = ANavalTrialHUD::ControlHelpBounds(Height, true, false).GetCenter();
+            S.Controller->SetMouseLocation(FMath::RoundToInt(Center.X), FMath::RoundToInt(Center.Y));
+            Tap(S, EKeys::LeftMouseButton);
+        }, [](FNavalInputState& S)
+        {
+            if (S.Controller->IsControlHelpExpanded()) return FString(TEXT("click did not collapse controls"));
+            return !S.Controller->bTacticalAimSet ? FString() : FString(TEXT("help click ordered gun aim"));
+        }, .2);
+        Add(State, TEXT("H expands controls again in tactical mode"), [](FNavalInputState& S) { Tap(S, EKeys::H); },
+            [](FNavalInputState& S)
+            {
+                return S.Controller->IsControlHelpExpanded() ? FString() : FString(TEXT("controls stayed collapsed"));
+            });
+        const FVector HullTranslation(3600., 2000., 0.);
+        Add(State, TEXT("tactical entry follows the moving hull"), [HullTranslation](FNavalInputState& S)
+        {
+            S.BeforeMoveShip = TacticalFocus(S);
+            S.Ship->AddActorWorldOffset(HullTranslation, false, nullptr, ETeleportType::TeleportPhysics);
+        }, [HullTranslation](FNavalInputState& S)
+        {
+            const double Error = FVector::Distance(TacticalFocus(S), S.BeforeMoveShip + HullTranslation);
+            S.Ship->AddActorWorldOffset(-HullTranslation, false, nullptr, ETeleportType::TeleportPhysics);
+            return ExpectNear(TEXT("camera follows hull"), Error, 0., 1.);
+        });
         Add(State, TEXT("W pans tactical camera without changing ship speed"), [](FNavalInputState& S)
         {
-            S.BeforeMoveShip = S.Ship->CameraArm->TargetOffset;
+            S.BeforeMoveShip = TacticalFocus(S);
             Send(S, EKeys::W, IE_Pressed, 1.f);
         }, [](FNavalInputState& S)
         {
             Send(S, EKeys::W, IE_Released, 0.f);
             if (S.Ship->Motion->Gear != 0) return FString(TEXT("W changed tactical engine order"));
-            return FVector::Dist2D(S.BeforeMoveShip, S.Ship->CameraArm->TargetOffset) > 100.
-                ? FString() : FString(TEXT("W did not pan tactical camera"));
+            return !S.Controller->IsTacticalCameraFollowing() && FVector::Dist2D(S.BeforeMoveShip, TacticalFocus(S)) > 100.
+                ? FString() : FString(TEXT("W did not pan and detach the tactical camera"));
         }, .2);
         Add(State, TEXT("A pans tactical camera without steering"), [](FNavalInputState& S)
         {
-            S.BeforeMoveShip = S.Ship->CameraArm->TargetOffset;
+            S.BeforeMoveShip = TacticalFocus(S);
             Send(S, EKeys::A, IE_Pressed, 1.f);
         }, [](FNavalInputState& S)
         {
             Send(S, EKeys::A, IE_Released, 0.f);
             if (FMath::Abs(S.Ship->Motion->GetOrderedRudder()) > .001f) return FString(TEXT("A steered ship in tactical mode"));
-            return FVector::Dist2D(S.BeforeMoveShip, S.Ship->CameraArm->TargetOffset) > 100.
+            return FVector::Dist2D(S.BeforeMoveShip, TacticalFocus(S)) > 100.
                 ? FString() : FString(TEXT("A did not pan tactical camera"));
         }, .2);
+        Add(State, TEXT("free camera stays in world space as the hull moves"), [HullTranslation](FNavalInputState& S)
+        {
+            S.BeforeMoveShip = TacticalFocus(S);
+            S.Ship->AddActorWorldOffset(HullTranslation, false, nullptr, ETeleportType::TeleportPhysics);
+        }, [HullTranslation](FNavalInputState& S)
+        {
+            const double Error = FVector::Distance(TacticalFocus(S), S.BeforeMoveShip);
+            S.Ship->AddActorWorldOffset(-HullTranslation, false, nullptr, ETeleportType::TeleportPhysics);
+            return ExpectNear(TEXT("free camera drift"), Error, 0., 1.);
+        });
         Add(State, TEXT("G recenters tactical camera on ship"), [](FNavalInputState& S)
         {
             S.Controller->SetMouseLocation(2, 2);
@@ -276,6 +427,7 @@ namespace
         },
             [](FNavalInputState& S)
             {
+                if (!S.Controller->IsTacticalCameraFollowing()) return FString(TEXT("G did not enable follow"));
                 const FString OffsetError = ExpectNear(TEXT("camera pan after G"), S.Ship->CameraArm->TargetOffset.Size2D(), 0., 1.);
                 if (!OffsetError.IsEmpty()) return OffsetError;
                 float X = 0.f, Y = 0.f;
@@ -286,6 +438,27 @@ namespace
                     return FString(TEXT("G left cursor at screen edge, so camera can drift again"));
                 return FString();
             });
+        Add(State, TEXT("holding G pans relative to the ship and keeps follow"), [](FNavalInputState& S)
+        {
+            Send(S, EKeys::G, IE_Pressed, 1.f);
+            Send(S, EKeys::W, IE_Pressed, 1.f);
+        }, [](FNavalInputState& S)
+        {
+            Send(S, EKeys::W, IE_Released, 0.f);
+            Send(S, EKeys::G, IE_Released, 0.f);
+            return S.Controller->IsTacticalCameraFollowing() && S.Ship->CameraArm->TargetOffset.Size2D() > 100.
+                ? FString() : FString(TEXT("G plus pan did not leave a following offset"));
+        }, .2);
+        Add(State, TEXT("offset keeps following after G release"), [HullTranslation](FNavalInputState& S)
+        {
+            S.BeforeMoveShip = TacticalFocus(S);
+            S.Ship->AddActorWorldOffset(HullTranslation, false, nullptr, ETeleportType::TeleportPhysics);
+        }, [HullTranslation](FNavalInputState& S)
+        {
+            const double Error = FVector::Distance(TacticalFocus(S), S.BeforeMoveShip + HullTranslation);
+            S.Ship->AddActorWorldOffset(-HullTranslation, false, nullptr, ETeleportType::TeleportPhysics);
+            return ExpectNear(TEXT("offset camera follows hull"), Error, 0., 1.);
+        });
         Add(State, TEXT("F advances tactical engine order"), [](FNavalInputState& S) { Tap(S, EKeys::F); },
             [](FNavalInputState& S) { return ExpectNear(TEXT("tactical gear"), S.Ship->Motion->Gear, 1); });
         Add(State, TEXT("V reduces tactical engine order"), [](FNavalInputState& S) { Tap(S, EKeys::V); },
@@ -317,7 +490,10 @@ namespace
         Add(State, TEXT("space keeps tactical salvo while mounts traverse"), [](FNavalInputState& S)
         {
             S.Ship->FireControl->CancelPendingFire();
-            S.Ship->FireControl->AimPoint = S.Target->GetActorLocation() + FVector(0, 0, 200);
+            S.Controller->bTacticalAimSet = true;
+            S.Controller->TacticalAimPoint = S.Target->GetActorLocation() + FVector(0, 0, 200);
+            S.Ship->FireControl->AimPoint = S.Controller->TacticalAimPoint;
+            S.Ship->FireControl->bAimEnabled = true;
             for (FNavalGunState& Gun : S.Ship->FireControl->Guns)
             {
                 Gun.ReloadRemaining = 0.f;
@@ -340,7 +516,15 @@ namespace
                 return Error;
             }, 2.5);
         if (FParse::Param(FCommandLine::Get(), TEXT("NavalSightCapture")))
-            Add(State, TEXT("capture numbered reload circles"), [](FNavalInputState& S)
+        {
+            Add(State, TEXT("frame the tactical chart"), [](FNavalInputState& S)
+            {
+                const FVector Translation(150000., 150000., 0.);
+                S.Ship->AddActorWorldOffset(Translation, false, nullptr, ETeleportType::TeleportPhysics);
+                S.Target->AddActorWorldOffset(Translation, false, nullptr, ETeleportType::TeleportPhysics);
+                Tap(S, EKeys::G);
+            }, [](FNavalInputState&) { return FString(); }, .35);
+            Add(State, TEXT("capture tactical view footprint and numbered reload circles"), [](FNavalInputState& S)
             {
                 S.Controller->bTacticalAimSet = true;
                 S.Controller->TacticalAimPoint = S.Target->GetActorLocation();
@@ -352,6 +536,7 @@ namespace
                 return IFileManager::Get().FileSize(*(FPaths::ProjectSavedDir() / TEXT("NavalTacticalSight.png"))) > 0
                     ? FString() : FString(TEXT("tactical sight screenshot was not written"));
             }, .7);
+        }
         Add(State, TEXT("M restores sight mode"), [](FNavalInputState& S) { Tap(S, EKeys::M); },
             [](FNavalInputState& S)
             {
@@ -365,6 +550,131 @@ namespace
                     return FString(TEXT("ship-view cursor did not recenter"));
                 return FString();
             }, .15);
+        Add(State, TEXT("2 selects the 15-mount secondary battery"), [](FNavalInputState& S) { Tap(S, EKeys::Two); },
+            [](FNavalInputState& S)
+            {
+                const UShipFireControlComponent* Fire = S.Ship->ActiveFireControl();
+                if (!Fire->bSecondary || Fire->Guns.Num() != 15) return FString(TEXT("secondary battery unavailable"));
+                const UShipDefinition& Secondary = Fire->GetBattery();
+                const UShipDefinition& Main = *S.Ship->Definition;
+                const FVector2D MainDispersion = UShipFireControlComponent::DispersionRadiiCm(Main, 100000.);
+                const FVector2D SecondaryDispersion = UShipFireControlComponent::DispersionRadiiCm(Secondary, 100000.);
+                if (SecondaryDispersion.X <= MainDispersion.X || Secondary.ReloadSeconds <= Main.ReloadSeconds)
+                    return FString(TEXT("secondary battery lacks wider spread or longer reload"));
+                return FString();
+            });
+        Add(State, TEXT("selected secondary battery trains on a long-range broadside aim"), [](FNavalInputState& S)
+        {
+            const UShipDefinition& Battery = S.Ship->ActiveFireControl()->GetBattery();
+            const double Range = .97 * Battery.MaxRangeMeters * Battery.WorldCentimetersPerMeter;
+            S.Controller->TacticalAimPoint = S.Ship->GetActorLocation() + FVector(0, -Range, 0);
+            Tap(S, EKeys::M);
+        }, [](FNavalInputState& S)
+        {
+            const UShipFireControlComponent* Fire = S.Ship->ActiveFireControl();
+            return S.Controller->bTacticalMode && Fire->bSecondary && Fire->bAimEnabled
+                && !S.Ship->FireControl->bAimEnabled ? FString() : FString(TEXT("battery selection lost across modes"));
+        }, .3);
+        Add(State, TEXT("Space fires the selected secondary battery"), [](FNavalInputState& S) { Tap(S, EKeys::SpaceBar); },
+            [](FNavalInputState& S)
+            {
+                int32 Reloading = 0;
+                double HighestPitch = 0.;
+                double BestImpactError = TNumericLimits<double>::Max();
+                for (const FNavalGunState& Gun : S.Ship->SecondaryFireControl->Guns)
+                {
+                    if (Gun.ReloadRemaining <= 0.f) continue;
+                    ++Reloading;
+                    HighestPitch = FMath::Max(HighestPitch, Gun.LaunchVelocity.Rotation().Pitch);
+                    if (Gun.bHasPredictedImpact && !Gun.bImpactOnTerrain)
+                        BestImpactError = FMath::Min(BestImpactError, FVector::Dist2D(Gun.PredictedImpact, S.Controller->TacticalAimPoint));
+                }
+                UE_LOG(LogTemp, Display, TEXT("NAVAL_SECONDARY_SALVO reloading=%d pitch_deg=%.2f aim_error_cm=%.1f"),
+                    Reloading, HighestPitch, BestImpactError);
+                if (Reloading < 3) return FString(TEXT("fewer than three secondary mounts fired"));
+                return BestImpactError < 5000. ? FString() : FString(TEXT("secondary impact prediction missed the aim point"));
+            }, 4.4);
+        Add(State, TEXT("1 selects main guns and preserves secondary cooldown"), [](FNavalInputState& S) { Tap(S, EKeys::One); },
+            [](FNavalInputState& S)
+            {
+                const UShipFireControlComponent* Fire = S.Ship->ActiveFireControl();
+                if (Fire != S.Ship->FireControl || S.Ship->SecondaryFireControl->HasQueuedFire())
+                    return FString(TEXT("main selection or queue cancellation failed"));
+                for (const FNavalGunState& Gun : S.Ship->SecondaryFireControl->Guns)
+                    if (Gun.ReloadRemaining > 0.f) return FString();
+                return FString(TEXT("switching reset the secondary cooldown"));
+            });
+
+        Add(State, TEXT("return to the main view for target tracking"),
+            [](FNavalInputState& S) { Tap(S, EKeys::M); }, [](FNavalInputState& S)
+            {
+                return !S.Controller->bTacticalMode ? FString() : FString(TEXT("main view did not open"));
+            });
+        Add(State, TEXT("open the scope for target tracking"),
+            [](FNavalInputState& S) { Tap(S, EKeys::LeftShift); }, [](FNavalInputState& S)
+            {
+                return S.Ship->FireControl->bAimEnabled ? FString() : FString(TEXT("scope did not start aiming"));
+            }, 1.);
+        Add(State, TEXT("place the sight over distant open water"), [](FNavalInputState& S)
+        {
+            const FRotator View = S.Ship->Camera->GetComponentRotation();
+            const double Yaw = (-S.Ship->GetActorLocation()).Rotation().Yaw + 180.;
+            DragSightYaw(S, FMath::FindDeltaAngleDegrees(View.Yaw, Yaw));
+            Send(S, EKeys::MouseY, IE_Axis, 12000.f);
+        }, CheckSightProjection, .8);
+        Add(State, TEXT("aiming at a ship acquires target follow"), [](FNavalInputState& S)
+        {
+            const FVector Direction = S.Ship->Camera->GetForwardVector().GetSafeNormal2D();
+            const FVector Location = S.Ship->FireControl->AimPoint - Direction * 15000.;
+            S.Target->SetActorLocationAndRotation(FVector(Location.X, Location.Y, 0.), Direction.Rotation(),
+                false, nullptr, ETeleportType::TeleportPhysics);
+            S.Target->SetActorEnableCollision(true);
+            Send(S, EKeys::MouseX, IE_Axis, .5f);
+        }, [](FNavalInputState& S)
+        {
+            return S.Controller->LockedTarget.Get() == S.Target.Get()
+                ? CheckSightProjection(S) : FString(TEXT("the sight did not acquire the target hull"));
+        }, .35);
+        Add(State, TEXT("mouse input can add lead while following a ship"), [](FNavalInputState& S)
+        {
+            S.HeldPoint = S.Ship->FireControl->AimPoint;
+            DragSightYaw(S, .7);
+        }, [](FNavalInputState& S)
+        {
+            if (S.Controller->LockedTarget.Get() != S.Target.Get()) return FString(TEXT("manual lead released the target"));
+            const double Advance = FVector::Dist2D(S.HeldPoint, S.Ship->FireControl->AimPoint);
+            if (Advance < 2000.) return FString::Printf(TEXT("mouse input moved the aim only %.1f cm"), Advance);
+            return CheckSightProjection(S);
+        }, .45);
+        Add(State, TEXT("reticle and guns carry the chosen lead as both ships move"), [](FNavalInputState& S)
+        {
+            S.HeldPoint = S.Ship->FireControl->AimPoint - S.Target->GetActorLocation();
+            const FVector TowardPlayer = (S.Ship->GetActorLocation() - S.Target->GetActorLocation()).GetSafeNormal2D();
+            S.Target->AddActorWorldOffset(TowardPlayer * 18000. + FVector(3000., -4500., 200.),
+                false, nullptr, ETeleportType::TeleportPhysics);
+            S.Ship->AddActorWorldOffset(FVector(2500., 3700., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+        }, [](FNavalInputState& S)
+        {
+            const FVector Offset = S.Ship->FireControl->AimPoint - S.Target->GetActorLocation();
+            const double Error = FVector::Dist2D(S.HeldPoint, Offset);
+            UE_LOG(LogTemp, Display, TEXT("NAVAL_SIGHT_TARGET_FOLLOW offset_error_cm=%.2f"), Error);
+            if (Error > 100.) return FString(TEXT("sight lost the horizontal target-relative lead"));
+            return CheckSightProjection(S);
+        }, .5);
+        Add(State, TEXT("X releases target follow"), [](FNavalInputState& S) { Tap(S, EKeys::X); },
+            [](FNavalInputState& S)
+            {
+                return !S.Controller->LockedTarget ? FString() : FString(TEXT("X left the sight locked"));
+            });
+        Add(State, TEXT("released target no longer moves the reticle"), [](FNavalInputState& S)
+        {
+            S.HeldPoint = S.Ship->FireControl->AimPoint;
+            S.Target->AddActorWorldOffset(FVector(5000., 5000., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+        }, [](FNavalInputState& S)
+        {
+            if (S.Controller->LockedTarget) return FString(TEXT("the released ship was reacquired"));
+            return ExpectNear(TEXT("unlocked aim drift"), FVector::Dist2D(S.HeldPoint, S.Ship->FireControl->AimPoint), 0., 100.);
+        });
     }
 
     void Finish(FNavalInputState& State, UWorld& World, const FString& Error)
@@ -406,9 +716,9 @@ void StartNavalInputChecks(UWorld* World)
         const TSharedRef<FNavalInputState> LiveState = State;
         if (LiveState->bFinished || LiveState->LastFrame == GFrameCounter) return;
         LiveState->LastFrame = GFrameCounter;
-        if (FPlatformTime::Seconds() - LiveState->StartWallTime > 24.)
+        if (FPlatformTime::Seconds() - LiveState->StartWallTime > 42.)
         {
-            Finish(*LiveState, *World, TEXT("24 second timeout waiting for input/controller/camera"));
+            Finish(*LiveState, *World, TEXT("42 second timeout waiting for input/controller/camera"));
             return;
         }
         if (!LiveState->bInitialized)

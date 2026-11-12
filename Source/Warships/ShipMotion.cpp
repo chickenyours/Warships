@@ -33,7 +33,7 @@ void UShipMotionComponent::LockRudder(int Direction)
 
 FString UShipMotionComponent::GearName() const
 {
-    static const TCHAR* Labels[] = {TEXT("BACK"), TEXT("STOP"), TEXT("1/4"), TEXT("1/2"), TEXT("3/4"), TEXT("FULL")};
+    static const TCHAR* Labels[] = {TEXT("倒车"), TEXT("停车"), TEXT("四分之一"), TEXT("半速"), TEXT("四分之三"), TEXT("全速")};
     return Labels[FMath::Clamp(Gear + 1, 0, 5)];
 }
 
@@ -50,6 +50,7 @@ float UShipMotionComponent::GetOrderedSpeedKnots() const
 {
     const ANavalShip* Ship = Cast<ANavalShip>(GetOwner());
     if (!Ship || !Ship->Definition || bStationary || (Ship->Damage && Ship->Damage->bSinking)) return 0.f;
+    if (Ship->PatrolNumber > 0 && Gear > 0) return Ship->Definition->PatrolSpeedKnots;
     if (Gear < 0) return -(Ship->Definition->MaxSpeedKnots * .25f + 4.9f);
     return Ship->Definition->MaxSpeedKnots * FMath::Clamp(Gear, 0, 4) * .25f;
 }

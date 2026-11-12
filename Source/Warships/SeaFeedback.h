@@ -4,29 +4,28 @@
 #include "GameFramework/Actor.h"
 #include "SeaFeedback.generated.h"
 
-class UStaticMeshComponent;
-class UMaterialInstanceDynamic;
 class UPointLightComponent;
 
-/** Short-lived battle feedback. Can be replaced by Niagara assets without changing weapon callers. */
+enum class ENavalFeedback : uint8 { Muzzle, SecondaryMuzzle, ShipHit, GroundHit, WaterImpact };
+
+/** Battle particles tied to the existing firing and first-contact events. */
 UCLASS()
 class WARSHIPS_API ASeaFeedback : public AActor
 {
     GENERATED_BODY()
 public:
     ASeaFeedback();
-    static void Emit(UWorld* World, FVector Location, FName Kind, float Strength = 1.f);
+    static void Emit(UWorld* World, const FVector& Location, ENavalFeedback Kind,
+        const FVector& Direction, float Strength = 1.f, const FVector& InheritedVelocity = FVector::ZeroVector);
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
 
 private:
-    FName EffectKind;
+    ENavalFeedback EffectKind = ENavalFeedback::Muzzle;
+    FVector EffectDirection = FVector::ForwardVector;
+    FVector InheritedMotion = FVector::ZeroVector;
     float EffectStrength = 1.f;
     float Age = 0.f;
-    float Duration = 2.f;
-    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Particles;
-    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
+    float LightLifetime = .2f;
     UPROPERTY() TObjectPtr<UPointLightComponent> Flash;
-    TArray<FVector> Velocities;
-    TArray<FVector> InitialScales;
 };

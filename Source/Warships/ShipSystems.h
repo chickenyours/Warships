@@ -15,7 +15,15 @@ class UBoxComponent;
 class UCameraComponent;
 class USpringArmComponent;
 class UAudioComponent;
+class UFont;
 class ANavalShip;
+
+namespace NavalTrial
+{
+    constexpr double ChartSpanCm = 1200000.;
+    constexpr float TacticalZoomLimitCm = 1000000.f;
+    constexpr float OpeningTacticalDistanceCm = 42000.f;
+}
 
 USTRUCT(BlueprintType)
 struct FNavalMount
@@ -29,6 +37,8 @@ struct FNavalMount
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FVector BarrelPivot = FVector(250, 0, 150);
     UPROPERTY(EditAnywhere, BlueprintReadWrite) float BarrelLength = 1500.f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) float BarrelSpacing = 180.f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 BarrelCount = 2;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FVector> MuzzleOffsets;
 };
 
 UCLASS(BlueprintType)
@@ -58,6 +68,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float ReloadSeconds = 26.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float TurretDegreesPerSecond = 5.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float MaxRangeMeters = 12000.f;
+    float MaxElevationDegrees = 30.f;
+    float ShellGravityScale = 1.f;
+    float DispersionAngleDegrees = -1.f;
+    float PatrolSpeedKnots = 23.f;
     // Radius of the shell landing ellipse. Both axes grow with target range.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Gunnery|Dispersion", meta=(ClampMin="0"))
     float MinimumDispersionMeters = 6.f;
@@ -156,15 +170,17 @@ public:
     void CancelPendingFire();
     bool HasQueuedFire() const { return PendingSalvoMounts.Contains(uint8(1)); }
     void BuildMounts();
+    const UShipDefinition& GetBattery() const;
+    bool bSecondary = false;
     FVector Muzzle(int Mount, int Barrel) const;
     static bool SolveTrajectory(const FVector& DeltaCm, const UShipDefinition& Definition, FVector& Velocity, float& FlightSeconds);
     // X is cross-range radius, Y is along-range radius, in UE centimetres.
     static FVector2D DispersionRadiiCm(const UShipDefinition& Definition, double RangeCm);
-    static void Integrate(FVector& Position, FVector& Velocity, float Dt, float Drag, float WorldUnitsPerMeter = 100.f);
+    static void Integrate(FVector& Position, FVector& Velocity, float Dt, float Drag, float WorldUnitsPerMeter, float GravityScale);
     bool PredictImpact(const FVector& Start, const FVector& InitialVelocity, FVector& Impact, float& Seconds, bool& bTerrain) const;
     UPROPERTY(BlueprintReadOnly) FVector AimPoint = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) bool bValidSolution = false;
-    bool bAimEnabled = true;
+    bool bAimEnabled = false;
     UPROPERTY(BlueprintReadOnly) float FlightTime = 0.f;
     // Multiplies the authored mount rates without changing the ship data asset.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Gunnery|Handling", meta=(ClampMin="0.1", ClampMax="4.0"))
@@ -172,7 +188,7 @@ public:
     UPROPERTY() TArray<FNavalGunState> Guns;
     bool bFiring = false;
 private:
-    bool bWasAimEnabled = true;
+    bool bWasAimEnabled = false;
     FVector LastSolvedAim = FVector::ZeroVector;
     float RippleCountdown = 0.f;
     double FireRequestExpiry = -1.;
@@ -190,14 +206,25 @@ class WARSHIPS_API ANavalProjectile : public AActor
 public:
     ANavalProjectile();
     virtual void Tick(float Dt) override;
-    void Launch(ANavalShip* Source, const FVector& InitialVelocity);
+    void Launch(ANavalShip* Source, const FVector& InitialVelocity, bool bUseSecondary = false);
     FVector GetFlightVelocity() const { return Velocity; }
     ANavalShip* GetShooter() const { return Shooter; }
+    bool IsSecondaryShell() const { return bSecondaryShell; }
 private:
+    void RecordTrailPoint(const FVector& Position);
+    void UpdateFlightVisual();
+
     UPROPERTY() TObjectPtr<ANavalShip> Shooter;
-    UPROPERTY() TObjectPtr<UStaticMeshComponent> Tracer;
-    FVector Velocity;
-    float Age = 0.f;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> ShellBody;
+    UPROPERTY() TObjectPtr<class UProceduralMeshComponent> ShellTrail;
+    FVector Velocity = FVector::ZeroVector;
+    TArray<FVector> TrailPoints;
+    float FlightDrag = 0.f;
+    float FlightTimeScale = 0.f;
+    float FlightUnits = 50.f;
+    float FlightGravityScale = 1.f;
+    float ImpactDamage = 0.f;
+    bool bSecondaryShell = false;
 };
 
 UCLASS()
@@ -215,6 +242,8 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UStaticMeshComponent> HullVisual;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UShipMotionComponent> Motion;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UShipFireControlComponent> FireControl;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UShipFireControlComponent> SecondaryFireControl;
+    UPROPERTY(Transient) TObjectPtr<UShipDefinition> SecondaryDefinition;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UShipDamageComponent> Damage;
     UPROPERTY(VisibleAnywhere) TObjectPtr<USpringArmComponent> CameraArm;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Camera;
@@ -224,8 +253,15 @@ public:
     double LastHitTime = -10.;
     int TotalHits = 0;
     float TotalDamage = 0.f;
+    int32 PatrolNumber = 0;
+    double PatrolRadius = 0.;
+    bool bSecondarySelected = false;
+    UShipFireControlComponent* ActiveFireControl() const
+    {
+        return bSecondarySelected && SecondaryDefinition ? SecondaryFireControl.Get() : FireControl.Get();
+    }
 private:
-    float WakeTimer = 0.f;
+    void SteerPatrol();
 };
 
 UCLASS()
@@ -248,8 +284,13 @@ public:
     FVector TacticalAimPoint = FVector::ZeroVector;
     FVector AimPoint;
     float GetScopeMagnification() const;
+    bool IsTacticalCameraFollowing() const { return bTacticalMode && bTacticalFollowing; }
+    bool IsControlHelpExpanded() const { return bControlHelpExpanded; }
 private:
     void ToggleControlMode();
+    void SelectMainBattery();
+    void SelectSecondaryBattery();
+    void SelectBattery(bool bSecondary);
     void TacticalGearUp();
     void TacticalGearDown();
     void TacticalFire();
@@ -257,8 +298,12 @@ private:
     void TacticalPanForward(float Value);
     void TacticalPanRight(float Value);
     void TacticalCenter();
+    void TacticalCenterEnd();
+    void ResetTacticalFocus();
     void TacticalNavigate();
     void TacticalAim();
+    void ToggleControlHelp();
+    bool CursorOverControlHelp(bool bHeaderOnly = false) const;
     void PitchModifierStart();
     void PitchModifierEnd();
     bool CursorWorldPoint(FVector& Point, ANavalShip*& HitShip) const;
@@ -280,6 +325,8 @@ private:
     void GunAimEnd();
     void ScopeAimStart();
     void UpdateScopeMode();
+    void CaptureMainSight(const ANavalShip& Ship, const FVector& Origin, const FVector& Direction);
+    void AlignMainView(const ANavalShip& Ship, const FVector& Point, bool bRestoreHeldPoint);
     void FreeLookStart();
     void FreeLookEnd();
     void ToggleBridge();
@@ -290,28 +337,35 @@ private:
     float ViewPitch = -40.f;
     float SavedPitch = -40.f;
     float CameraDistance = 90000.f;
-    float TacticalDistance = 160000.f;
+    float TacticalDistance = NavalTrial::OpeningTacticalDistanceCm;
     float TacticalPitch = -40.f;
-    float TacticalYaw = 35.f;
+    float TacticalYaw = 0.f;
     float TacticalYawInput = 0.f;
     float TacticalForwardInput = 0.f;
     float TacticalRightInput = 0.f;
     FVector TacticalPan = FVector::ZeroVector;
+    FVector TacticalWorldFocus = FVector::ZeroVector;
+    bool bTacticalCameraInitialized = false;
+    bool bTacticalFollowing = true;
+    bool bTacticalCenterHeld = false;
+    bool bControlHelpExpanded = true;
     bool bPitchModifier = false;
     bool bGunAimRMB = false;
     bool bScopeAimLatched = false;
     bool bBinocularLatched = false;
     float HeldAimYaw = 0.f;
     float HeldAimPitch = -40.f;
-    float LeadSolveCountdown = 0.f;
-    float TargetFlightSeconds = 0.f;
     int ScopeZoomIndex = 1;
     double LastFirePressTime = -10.;
     FVector HeldTrackingPosition = FVector::ZeroVector;
     float HeldTrackingYaw = 0.f;
-    float HeldTrackingDistance = 0.f;
     TWeakObjectPtr<ANavalShip> HeldTrackingTarget;
     FVector RestoredAimPoint = FVector::ZeroVector;
+    TOptional<FVector> SightLookPoint;
+    TWeakObjectPtr<ANavalShip> SightTrackedTarget;
+    TWeakObjectPtr<ANavalShip> SuppressedSightTarget;
+    FVector LastSightTargetPosition = FVector::ZeroVector;
+    float SightVerticalGain = 1.f;
     int AimRestoreFrames = 0;
 };
 
@@ -321,6 +375,10 @@ class WARSHIPS_API ANavalTrialHUD : public AHUD
     GENERATED_BODY()
 public:
     virtual void DrawHUD() override;
+    static FBox2D ControlHelpBounds(float ViewHeight, bool bTactical, bool bExpanded);
+private:
+    UPROPERTY(Transient) TObjectPtr<UFont> ChineseFont;
+    bool bChineseFontLoaded = false;
 };
 
 UCLASS()

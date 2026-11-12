@@ -86,31 +86,44 @@ float3 DisplacementAt(int2 P)
     return float3(Field.zw * ChoppyScale, Field.x);
 }
 
+float3 PackedDisplacementAt(int2 P)
+{
+    // fft256_cs_001 writes RGBA16F before fft256_cs_002 reads the stencil.
+    return f16tof32(f32tof16(DisplacementAt(P)));
+}
+
+float FoamHistoryAt(int2 P)
+{
+    // The native feedback UAV stores saturated energy, independently of the visual gradient.
+    return saturate(PreviousGradient.Load(int3(P & (FFT_N - 1), 0)).z);
+}
+
 [numthreads(8, 8, 1)]
 void ResolveCS(uint3 Id : SV_DispatchThreadID)
 {
     int2 P = int2(Id.xy);
     float3 D = DisplacementAt(P);
+    float3 Left = PackedDisplacementAt(P - int2(1,0));
+    float3 Right = PackedDisplacementAt(P + int2(1,0));
+    float3 Up = PackedDisplacementAt(P - int2(0,1));
+    float3 Down = PackedDisplacementAt(P + int2(0,1));
     float DerivativeScale = float(FFT_N) / (2.0 * PatchLength);
-    float3 Dx = (DisplacementAt(P + int2(1,0)) - DisplacementAt(P - int2(1,0))) * DerivativeScale;
-    float3 Dy = (DisplacementAt(P + int2(0,1)) - DisplacementAt(P - int2(0,1))) * DerivativeScale;
-    // fft256_cs_002 uses g_tileSizeX2 for slope and N/Patch for the Jacobian.
-    float J = (1.0 + 2.0*Dx.x) * (1.0 + 2.0*Dy.y) - 4.0*Dy.x*Dx.y;
-    float2 Slope = float2(Dx.z, Dy.z);
-    float History = (PreviousGradient.Load(int3((P + int2(1,0)) & (FFT_N-1),0)).z
-        + PreviousGradient.Load(int3((P - int2(1,0)) & (FFT_N-1),0)).z
-        + PreviousGradient.Load(int3((P + int2(0,1)) & (FFT_N-1),0)).z
-        + PreviousGradient.Load(int3((P - int2(0,1)) & (FFT_N-1),0)).z) * .25;
+    // fft256_cs_002 applies authored choppiness again to the packed horizontal derivatives.
+    // ChoppyScale carries the opposite sign to rotate the packed FFT vector into UE axes.
+    float JacobianScale = -ChoppyScale * (float(FFT_N) / PatchLength);
+    float2 Dx = (Right.xy - Left.xy) * JacobianScale;
+    float2 Dy = (Down.xy - Up.xy) * JacobianScale;
+    float J = (1.0 + Dx.x) * (1.0 + Dy.y) - Dy.x * Dx.y;
+    float2 Slope = float2(Right.z - Left.z, Down.z - Up.z) * DerivativeScale;
+    float History = (FoamHistoryAt(P - int2(1,0)) + FoamHistoryAt(P + int2(1,0))
+        + FoamHistoryAt(P - int2(0,1)) + FoamHistoryAt(P + int2(0,1))) * .25;
     float Dt = min(FrameDelta, .04);
     float T = saturate((J + 5.0 - 5.0 * FoamCoverage) * .2);
     float Injection = 1.0 - T*T*(3.0 - 2.0*T);
-    float Foam = saturate(History * max(0.0, 1.0 - FoamFadeRate*Dt) + Dt * Injection);
+    float Foam = History * max(0.0, 1.0 - FoamFadeRate*Dt) + Dt * Injection;
     DisplacementOutput[P] = float4(D * SpatialUnitToMeters, abs(SpatialInput.Load(int3(P,0)).y) * SpatialUnitToMeters);
-    float2 RawHorizontalSum = SpatialInput.Load(int3((P+int2(-1,0))&(FFT_N-1),0)).zw
-        + SpatialInput.Load(int3((P+int2(1,0))&(FFT_N-1),0)).zw
-        + SpatialInput.Load(int3((P+int2(0,-1))&(FFT_N-1),0)).zw
-        + SpatialInput.Load(int3((P+int2(0,1))&(FFT_N-1),0)).zw;
-    float SurfaceU = .3 * (1 + min(length(RawHorizontalSum)*.25,1.7) - smoothstep(-1.2,1.8,J));
+    float2 HorizontalSum = Left.xy + Right.xy + Up.xy + Down.xy;
+    float SurfaceU = .3 * (1 + min(length(HorizontalSum)*.25,1.7) - smoothstep(-1.2,1.8,J));
     GradientOutput[P] = float4(Slope, Foam, SurfaceU);
     MomentsOutput[P] = float4(Slope * Slope, Slope.x * Slope.y, J);
 }

@@ -12,7 +12,7 @@
 namespace SourceWake
 {
 constexpr int32 PacketWidth = 5;
-constexpr int32 PacketHeight = 160;
+constexpr int32 PacketHeight = 192;
 struct FScalar
 {
     TArray<FVector2f> Points; // source order converted to (time,value)
@@ -44,12 +44,14 @@ struct FLayer
     bool bBow=true;
     int32 Atlas=1;
     float Rate=1, MaxAge=1, SizeMin=1, SizeMax=1, ScaleX=1;
-    float AgeScaleMin=1, AgeScaleMax=1, AuxScale=1, Yaw=0, YawRange=0;
+    float AgeScaleMin=1, AgeScaleMax=1, AuxScale=1, AuxScaleMax=0, Yaw=0, YawRange=0;
     float TilingU=1,TilingV=1,InheritVelocity=1,StreamHalfLife=1;
     bool FlipU=false,FlipV=false,bHasStream=false,bHasDamping=false;
     // All seven selected source renderers set velocityOriented=true.
     bool bVelocityOriented=true;
     FVector Origin=FVector::ZeroVector, Difference=FVector::ZeroVector, Stream=FVector::ZeroVector;
+    TOptional<FVector> PropellerAnchor;
+    int32 Group() const { return bBow ? 0 : PropellerAnchor.IsSet() ? 2 : 1; }
     FVector2f Center=FVector2f::ZeroVector;
     TArray<FScalar> SizeCurves, XCurves;
     FScalar Damping;
@@ -308,6 +310,7 @@ TArray<FLayer> BuildLayers()
         L.Intensities.Add({4,FScalar{{{0.f,1.f},{10.f,2.5f}},1,2},{0,11}});
         Layers.Add(MoveTemp(L));
     }
+#include "SourcePropellerWake.inl"
     return Layers;
 }
 }
@@ -319,6 +322,7 @@ struct FSourceWakeRuntimeData
     TArray<float> Accumulators;
     TArray<int32> Serials;
     FRandomStream Random{13533378};
+    FRandomStream PropellerRandom{13533379};
     FSourceWakeRuntimeData() { Accumulators.Init(0.f,Layers.Num()); Serials.Init(0,Layers.Num()); }
 };
 
@@ -340,14 +344,29 @@ void USourceWakeStampsComponent::BeginPlay()
     if (!Ship) { SetComponentTickEnabled(false); return; }
     if (Ship->Motion) AddTickPrerequisiteComponent(Ship->Motion);
     Runtime=MakeShared<FSourceWakeRuntimeData>();
+    bPreviousSternWake=FParse::Param(FCommandLine::Get(),TEXT("WakePreviousStern"));
+    if(bPreviousSternWake)
+    {
+        SternFoamWidthAdapter=.70f;
+        SternFoamCoverageAdapter=.65f;
+    }
     if(FParse::Param(FCommandLine::Get(),TEXT("WakeLegacyOrientation"))) bUseVelocityAlignedBasis=false;
     if(FParse::Param(FCommandLine::Get(),TEXT("WakeLegacyIntensity")) && IntensityChannels.IsValidIndex(5)) IntensityChannels[5]=1.f;
     FParse::Value(FCommandLine::Get(),TEXT("WakeStreamScale="),StreamVelocityAdapter);
     if(FParse::Param(FCommandLine::Get(),TEXT("WakeLegacyDrift"))) StreamVelocityAdapter=1.f;
+    if(FParse::Param(FCommandLine::Get(),TEXT("WakeLegacySternFoam")))
+    {
+        SternFoamWidthAdapter=1.f;
+        SternFoamCoverageAdapter=1.f;
+    }
+    FParse::Value(FCommandLine::Get(),TEXT("WakeSternWidth="),SternFoamWidthAdapter);
+    FParse::Value(FCommandLine::Get(),TEXT("WakeSternCoverage="),SternFoamCoverageAdapter);
     StreamVelocityAdapter=FMath::Max(0.f,StreamVelocityAdapter);
+    SternFoamWidthAdapter=FMath::Clamp(SternFoamWidthAdapter,.25f,1.f);
+    SternFoamCoverageAdapter=FMath::Clamp(SternFoamCoverageAdapter,.1f,1.f);
     bLogWakeDiagnostics|=FParse::Param(FCommandLine::Get(),TEXT("WakeDiagnostics"));
-    UE_LOG(LogTemp,Display,TEXT("SOURCE_WAKE_ADAPTER velocity_basis=%d channel5=%.2f halfextent_factor=%.2f stream_scale=%.2f (UE adapters; native CPU basis/velocity units unresolved)"),
-        bUseVelocityAlignedBasis,IntensityChannels.IsValidIndex(5)?IntensityChannels[5]:5.f,HalfExtentPerSourceSize,StreamVelocityAdapter);
+    UE_LOG(LogTemp,Display,TEXT("SOURCE_WAKE_ADAPTER velocity_basis=%d channel5=%.2f halfextent_factor=%.2f stream_scale=%.2f stern_width=%.2f stern_coverage=%.2f (UE adapters; native CPU basis/velocity units unresolved)"),
+        bUseVelocityAlignedBasis,IntensityChannels.IsValidIndex(5)?IntensityChannels[5]:5.f,HalfExtentPerSourceSize,StreamVelocityAdapter,SternFoamWidthAdapter,SternFoamCoverageAdapter);
     PreviousPosition=Ship->GetActorLocation();
     PreviousYaw=Ship->GetActorRotation().Yaw;
     CreatePacketTexture();
@@ -399,6 +418,8 @@ void USourceWakeStampsComponent::TickComponent(float DeltaTime,ELevelTick TickTy
     // Discontinuities reset the emitter: no line is bridged across a teleport.
     if(FVector::Dist2D(Position,PreviousPosition)>50000.f) ResetStamps();
     const float Dt=FMath::Max(0.f,DeltaTime);
+    const float YawDelta=FMath::FindDeltaAngleDegrees(PreviousYaw,Yaw);
+    const double TurnRate=Dt>UE_SMALL_NUMBER ? FMath::DegreesToRadians(YawDelta)/Dt : 0.;
     const float ClockScale=FMath::Max(0.f,LifecycleTimeAdapter);
     for(SourceWake::FStamp& S:Runtime->Stamps)
     {
@@ -418,7 +439,9 @@ void USourceWakeStampsComponent::TickComponent(float DeltaTime,ELevelTick TickTy
     {
         const SourceWake::FLayer& L=Runtime->Layers[S.Layer];
         return S.Elapsed*ClockScale*S.AgeScale>=L.MaxAge ||
-            (!L.Tint.IsEmpty() && S.Elapsed*ClockScale*S.AuxScale>L.Tint.Last().Time);
+            (!L.Tint.IsEmpty() && S.Elapsed*ClockScale*S.AuxScale>L.Tint.Last().Time) ||
+            (!bPreviousSternWake && L.Group()==1 &&
+                ((S.Elapsed>=4.f && S.Index%2!=0) || (S.Elapsed>=10.f && S.Index%4!=0)));
     });
     const float Knots=Ship->Motion->GetSpeedKnots();
     const bool bEmit=bEnabled && !Ship->Motion->bStationary && Knots>.4f &&
@@ -426,18 +449,26 @@ void USourceWakeStampsComponent::TickComponent(float DeltaTime,ELevelTick TickTy
     for(int32 LayerIndex=0;LayerIndex<Runtime->Layers.Num();++LayerIndex)
     {
         const SourceWake::FLayer& L=Runtime->Layers[LayerIndex];
+        const bool bPropeller=L.PropellerAnchor.IsSet();
+        float& Acc=Runtime->Accumulators[LayerIndex];
+        if(!bEmit || (bPropeller && (bPreviousSternWake || Ship->Motion->Gear<=0)))
+        {
+            Acc=0.f;
+            continue;
+        }
+        FRandomStream& Random=bPropeller ? Runtime->PropellerRandom : Runtime->Random;
         float Mods[26]; for(float& V:Mods) V=1.f;
         for(const SourceWake::FIntensity& C:L.Intensities)
         {
             float Input=IntensityChannels.IsValidIndex(C.Channel) ? IntensityChannels[C.Channel] : 1.f;
             if(C.Channel==0 && bMapSpeedToIntensity0)
                 Input=10.f*FMath::Clamp(Knots/FMath::Max(1.f,FullIntensitySpeedKnots),0.f,1.f);
+            if(C.Channel==5 && bPropeller)
+                Input+=2.f*FMath::Clamp(FMath::RadiansToDegrees(TurnRate)/6.,-1.,1.);
             const float Value=C.Curve.At(FMath::Clamp(Input,0.f,10.f));
             for(int32 Flag:C.Flags) if(Flag>=0 && Flag<26) Mods[Flag]*=Value;
         }
-        if(!bEmit) { Runtime->Accumulators[LayerIndex]=0.f; continue; }
         const float Rate=FMath::Max(0.f,L.Rate*Mods[19]*RateTimeAdapter);
-        float& Acc=Runtime->Accumulators[LayerIndex];
         // Drop excess hitch-time emission rather than batching hundreds at one position.
         const float EmitDt=FMath::Min(Dt,.25f);
         Acc+=Rate*EmitDt;
@@ -447,26 +478,33 @@ void USourceWakeStampsComponent::TickComponent(float DeltaTime,ELevelTick TickTy
             Acc-=1.f;
             const float BackTime=Rate>0.f ? Acc/Rate : 0.f;
             const float Alpha=Dt>0.f ? FMath::Clamp(1.f-BackTime/Dt,0.f,1.f) : 1.f;
-            const float SpawnYaw=PreviousYaw+FMath::FindDeltaAngleDegrees(PreviousYaw,Yaw)*Alpha;
+            const float SpawnYaw=PreviousYaw+YawDelta*Alpha;
             const FRotator Rotation(0,SpawnYaw,0);
             SourceWake::FStamp S;
             S.Layer=LayerIndex;
             S.Index=Runtime->Serials[LayerIndex]++;
-            S.Frame=Runtime->Random.RandRange(0,63);
-            S.Size=Runtime->Random.FRandRange(L.SizeMin,L.SizeMax)*Mods[23];
-            S.AgeScale=FMath::Max(.001f,Runtime->Random.FRandRange(L.AgeScaleMin,L.AgeScaleMax)*Mods[8]);
-            S.AuxScale=FMath::Max(.001f,L.AuxScale*Mods[14]);
+            S.Frame=Random.RandRange(0,63);
+            S.Size=Random.FRandRange(L.SizeMin,L.SizeMax)*Mods[23];
+            S.AgeScale=FMath::Max(.001f,Random.FRandRange(L.AgeScaleMin,L.AgeScaleMax)*Mods[8]);
+            S.AuxScale=FMath::Max(.001f,(bPropeller ? Random.FRandRange(L.AuxScale,L.AuxScaleMax) : L.AuxScale)*Mods[14]);
+            const float RandomYaw=Random.FRandRange(-L.YawRange,L.YawRange);
+            const FVector Anchor=L.PropellerAnchor.Get(L.bBow ? BowAnchorSource : SternAnchorSource);
+            const FVector Local=Anchor+L.Origin+L.Difference*Random.FRand();
+            const FVector Offset=Rotation.RotateVector(SourceWake::SourceVector(Local,SourceUnitCentimeters));
+            const bool bUseSternTangent=!bPreviousSternWake && !L.bBow;
+            const FVector AnchorVelocity=ActualVelocity+FVector(-Offset.Y,Offset.X,0)*TurnRate;
+            const float AnchorYaw=bUseSternTangent && AnchorVelocity.SizeSquared2D()>400.
+                ? AnchorVelocity.Rotation().Yaw : VelocityYaw;
             // Anchors remain in the hull frame. For source velocityOriented
             // layers, orient the texture in the measured travel frame instead
             // of the leading hull heading. This is an explicit UE adapter:
             // the complete native CPU particle-basis writer is not recovered.
-            const float BasisYaw=bUseVelocityAlignedBasis && L.bVelocityOriented ? VelocityYaw : SpawnYaw;
+            const float BasisYaw=bUseVelocityAlignedBasis && L.bVelocityOriented ? AnchorYaw : SpawnYaw;
             // Source X -> UE -Y, source Z -> UE +X; retain the source yaw sign.
-            S.Yaw=FMath::DegreesToRadians(BasisYaw-90.f-L.Yaw-Runtime->Random.FRandRange(-L.YawRange,L.YawRange));
-            const FVector Local=(L.bBow ? BowAnchorSource : SternAnchorSource)+L.Origin+L.Difference*Runtime->Random.FRand();
-            const FVector World=FMath::Lerp(PreviousPosition,Position,Alpha)+Rotation.RotateVector(SourceWake::SourceVector(Local,SourceUnitCentimeters));
+            S.Yaw=FMath::DegreesToRadians(BasisYaw-90.f-L.Yaw-RandomYaw);
+            const FVector World=FMath::Lerp(PreviousPosition,Position,Alpha)+Offset;
             S.Position=FVector2D(World.X,World.Y);
-            const FVector Velocity=Ship->GetVelocity()*L.InheritVelocity;
+            const FVector Velocity=(bUseSternTangent ? AnchorVelocity : ActualVelocity)*L.InheritVelocity;
             S.InitialVelocity=FVector2D(Velocity.X,Velocity.Y);
             FVector Stream=L.Stream; Stream.X*=Mods[2]; Stream.Y*=Mods[17]; Stream.Z*=Mods[21];
             const FVector Target=Rotation.RotateVector(SourceWake::SourceVector(Stream,SourceUnitCentimeters*StreamVelocityAdapter));
@@ -476,23 +514,42 @@ void USourceWakeStampsComponent::TickComponent(float DeltaTime,ELevelTick TickTy
         }
         if(Acc>=1.f) Acc=FMath::Frac(Acc);
     }
-    const int32 Budget=FMath::Clamp(StampBudget,16,SourceWake::PacketHeight);
-    // Packet budget is an explicit rendering LOD; preserve newest born stamps.
-    if(Runtime->Stamps.Num()>Budget) Runtime->Stamps.RemoveAt(0,Runtime->Stamps.Num()-Budget,EAllowShrinking::No);
+    const int32 Budget=FMath::Clamp(StampBudget,16,bPreviousSternWake ? 160 : SourceWake::PacketHeight);
+    if(Runtime->Stamps.Num()>Budget)
+    {
+        if(bPreviousSternWake)
+            Runtime->Stamps.RemoveAt(0,Runtime->Stamps.Num()-Budget,EAllowShrinking::No);
+        else
+        {
+            int32 Counts[3]={};
+            for(const SourceWake::FStamp& S:Runtime->Stamps) ++Counts[Runtime->Layers[S.Layer].Group()];
+            const int32 Stern=FMath::Min(Counts[1],Budget*30/100);
+            const int32 Propeller=FMath::Min(Counts[2],Budget*25/100);
+            const int32 Limits[]={Budget-Stern-Propeller,Stern,Propeller};
+            Runtime->Stamps.RemoveAll([&](const SourceWake::FStamp& S)
+            {
+                const int32 Group=Runtime->Layers[S.Layer].Group();
+                if(Counts[Group]<=Limits[Group]) return false;
+                --Counts[Group];
+                return true;
+            });
+        }
+    }
     PreviousPosition=Position; PreviousYaw=Yaw;
     DiagnosticAccumulator+=Dt;
     if(bLogWakeDiagnostics && DiagnosticAccumulator>=2.f)
     {
         DiagnosticAccumulator=0.f;
-        int32 RightCount=0,LeftCount=0,SternCount=0;
+        int32 RightCount=0,LeftCount=0,SternCount=0,PropellerCount=0;
         for(const SourceWake::FStamp& S:Runtime->Stamps)
         {
             if(S.Layer<3) ++RightCount;
             else if(S.Layer<6) ++LeftCount;
+            else if(Runtime->Layers[S.Layer].PropellerAnchor.IsSet()) ++PropellerCount;
             else ++SternCount;
         }
-        UE_LOG(LogTemp,Display,TEXT("SOURCE_WAKE_STATE hull_yaw=%.2f velocity_yaw=%.2f drift_deg=%.2f channel5=%.2f stamps_R=%d L=%d stern=%d"),
-            Yaw,VelocityYaw,FMath::FindDeltaAngleDegrees(Yaw,VelocityYaw),IntensityChannels.IsValidIndex(5)?IntensityChannels[5]:5.f,RightCount,LeftCount,SternCount);
+        UE_LOG(LogTemp,Display,TEXT("SOURCE_WAKE_STATE hull_yaw=%.2f velocity_yaw=%.2f drift_deg=%.2f channel5=%.2f stamps_R=%d L=%d stern=%d propeller=%d"),
+            Yaw,VelocityYaw,FMath::FindDeltaAngleDegrees(Yaw,VelocityYaw),IntensityChannels.IsValidIndex(5)?IntensityChannels[5]:5.f,RightCount,LeftCount,SternCount,PropellerCount);
     }
     UploadAccumulator+=Dt;
     const float UploadInterval=1.f/FMath::Max(1.f,UploadHz);
@@ -524,12 +581,38 @@ void USourceWakeStampsComponent::UploadPackets()
         FLinearColor Tint=L.ColorAt(S.Elapsed*FMath::Max(0.f,LifecycleTimeAdapter)*S.AuxScale);
         Tint.R*=S.Modifiers[7]*S.Modifiers[18]; Tint.G*=S.Modifiers[22]*S.Modifiers[13];
         Tint.B*=S.Modifiers[9]*S.Modifiers[15]; Tint.A*=S.Modifiers[12]*S.Modifiers[24];
+        // Age the gaps and longitudinal size together so a bounded packet
+        // still carries the bend in the older section of the wake.
+        const bool bStern=L.Group()==1;
+        const bool bPropeller=L.PropellerAnchor.IsSet();
+        float LengthLOD=1.f;
+        float SternWidth=bStern ? SternFoamWidthAdapter : 1.f;
+        if(bStern)
+        {
+            Tint.A*=SternFoamCoverageAdapter;
+            if(!bPreviousSternWake)
+            {
+                const float Mid=FMath::SmoothStep(2.5f,4.f,S.Elapsed);
+                const float Far=FMath::SmoothStep(7.f,10.f,S.Elapsed);
+                LengthLOD+=.55f*Mid+.72f*Far;
+                SternWidth*=1.f+.28f*FMath::SmoothStep(1.5f,7.f,S.Elapsed);
+                if(S.Index%2!=0) Tint.A*=1.f-Mid;
+                else if(S.Index%4!=0) Tint.A*=1.f-Far;
+                Tint.A*=1.f-.52f*FMath::SmoothStep(4.f,24.f,S.Elapsed);
+            }
+        }
+        // Calibrate the projected propeller foam to the transom's beam. Keep
+        // water between overlapping original atlas stamps visible.
+        if(bPropeller) Tint.A*=L.Atlas==2 ? .48f : .35f;
         if(Tint.A*Tint.B<.0001f) continue;
         float Size=S.Size,ScaleX=L.ScaleX*S.Modifiers[3];
         for(const SourceWake::FScalar& C:L.SizeCurves) Size*=C.Evaluate(Age,S.Index);
         for(const SourceWake::FScalar& C:L.XCurves) ScaleX*=C.Evaluate(Age,S.Index);
-        const float HalfY=FMath::Max(1.f,Size*SourceUnitCentimeters*HalfExtentPerSourceSize*S.Modifiers[16]);
-        const float HalfX=FMath::Max(1.f,Size*SourceUnitCentimeters*HalfExtentPerSourceSize*ScaleX);
+        if(bPropeller) Size*=.71f;
+        const float HalfY=FMath::Max(1.f,Size*SourceUnitCentimeters*HalfExtentPerSourceSize*S.Modifiers[16]*LengthLOD);
+        // This layer's U axis lies across the stern stream; narrow only that
+        // axis, leaving age, travel distance and the bow-side layers intact.
+        const float HalfX=FMath::Max(1.f,Size*SourceUnitCentimeters*HalfExtentPerSourceSize*ScaleX*SternWidth);
         const float C=FMath::Cos(S.Yaw),Sn=FMath::Sin(S.Yaw);
         const FVector2D U(C,Sn),V(-Sn,C);
         // Custom centre is interpreted in the [-1,1] quad coordinate system;

@@ -1,0 +1,22 @@
+#ifndef NAVAL_SOURCE_WATER_SHADOW
+#define NAVAL_SOURCE_WATER_SHADOW
+
+#if PIXELSHADER && IS_BASE_PASS && MATERIAL_SHADINGMODEL_SINGLELAYERWATER && defined(BlueNoise)
+// The base pass includes ForwardShadowingCommon after the generated material.
+float ComputeDirectionalLightDynamicShadowing(
+    float3 TranslatedWorldPosition, float SceneDepth, inout bool bValid);
+
+float NavalWaterSunVisibility(FMaterialPixelParameters Parameters)
+{
+    bool bValid = false;
+    return ComputeDirectionalLightDynamicShadowing(
+        GetTranslatedWorldPosition(Parameters), Parameters.ScreenPosition.w, bValid);
+}
+#else
+float NavalWaterSunVisibility(FMaterialPixelParameters Parameters)
+{
+    return 1.0;
+}
+#endif
+
+#endif

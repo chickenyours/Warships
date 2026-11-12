@@ -8,6 +8,7 @@ class ANavalShip;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UProceduralMeshComponent;
+class UNavalEffectSprites;
 
 /** A wake sample stays in world coordinates after the ship has passed it. */
 struct FNavalWakeSample
@@ -88,12 +89,14 @@ private:
         float WorldSpeed, float Strength);
     void BuildRibbons(double Time, const FNavalWakeSample* LiveHead);
     void BuildBow(const FVector& Forward, float Strength, bool bReverse);
+    void UpdateBowSpray(float DeltaTime, double Time, const FVector& Forward, float Knots, bool bEmit);
 
     UPROPERTY(Transient) TObjectPtr<ANavalShip> Ship;
     UPROPERTY(Transient) TObjectPtr<UProceduralMeshComponent> TrailMesh;
     UPROPERTY(Transient) TObjectPtr<UProceduralMeshComponent> BowMesh;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> RibbonMID;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> BowMID;
+    UPROPERTY(Transient) TObjectPtr<UNavalEffectSprites> BowSpray;
 
     TArray<FNavalWakeSample> Samples;
     FNavalWakeSample CurrentHead;
@@ -101,6 +104,9 @@ private:
     double TrailDistance = 0.0;
     float MeshUpdateTime = 0.f;
     float BowStrength = 0.f;
+    float SprayRemainder = 0.f;
+    int32 SprayIndex = 0;
+    FRandomStream SprayRandom;
     int32 CurrentStrip = 0;
     bool bWasEmitting = false;
     bool bWasReverse = false;

@@ -3,9 +3,13 @@
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCube.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Engine/TextureLODSettings.h"
+#include "DeviceProfiles/DeviceProfile.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "TextureResource.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/FileHelper.h"
@@ -19,6 +23,42 @@ namespace
     constexpr double Tau = 2. * PI;
     constexpr int SpectrumResolution = FOceanFFTDispatch::Resolution;
 
+    // fft_spectrum_gen_000 and _001 seed a 32-bit hash from the native
+    // centred (N+1)-wide lattice. All cascades use the same texel hash.
+    FVector2f SourceSpectrumGaussian(int WrappedX, int WrappedY)
+    {
+        const int SourceX = SpectrumResolution / 2 - WrappedY;
+        const int SourceY = SpectrumResolution / 2 + WrappedX;
+        uint32 State = uint32(SourceY * (SpectrumResolution + 1) + SourceX);
+        auto Next = [&State]()
+        {
+            State = 1664525u * State + 1013904223u;
+            State = (State ^ 61u) ^ (State >> 16);
+            State *= 9u;
+            State ^= State >> 4;
+            State *= 0x27d4eb2du;
+            State ^= State >> 15;
+            return float(State);
+        };
+
+        // The first hash warms the state. Each Gaussian then consumes two
+        // independent draws, using cosine for both components in the DXBC.
+        Next();
+        auto Gaussian = [&Next]()
+        {
+            constexpr float UIntRange = 4294967296.f;
+            const float Uniform = Next();
+            const float Angle = Next() * (6.283185f / UIntRange);
+            const float Radius = Uniform < 4294.967285f ? 5.256522f
+                : FMath::Sqrt(-1.38629436f * FMath::Log2(Uniform / UIntRange));
+            return Radius * FMath::Cos(Angle);
+        };
+
+        const float Real = Gaussian();
+        const float Imaginary = Gaussian();
+        return FVector2f(Real, Imaginary);
+    }
+
     // Equivalent mathematics recovered from fft_spectrum_gen_000 DXBC. It is not a Phillips substitute.
     double DirectionNormalization(double S)
     {
@@ -26,7 +66,7 @@ namespace
         return -4.8e-8*FMath::Pow(S,4.) + 1.07e-5*FMath::Pow(S,3.) - .000953*S*S + .059*S + .393;
     }
 
-    double SpectrumDensity(double K, double Theta, const FNavalSpectrumBand& Band, const UOceanSpectrumProfile& Profile)
+    double SpectrumDensity(double K, double Theta, const FNavalSpectrumBand& Band, const UOceanSpectrumProfile& Profile, double CrossSea)
     {
         if (K < 1.e-6) return 0.;
         const double G = 9.81;
@@ -46,16 +86,67 @@ namespace
         const double Ratio = Omega / Peak;
         double S = Ratio > 1. ? 9.77 * FMath::Pow(Ratio, -2.5) : 6.97 * FMath::Pow(Ratio, 5.);
         S += 16. * FMath::Tanh(FMath::Min(Ratio, 20.)) * Band.Swell * Band.Swell;
-        const double Base = .636639 * FMath::Square(FMath::Cos(Theta));
+        // UE visual adapter: rotate the whole source directional distribution,
+        // including both its base and wind-spread terms. Each rotated term has
+        // the same angular integral as its native counterpart. CrossSea=0
+        // exactly recovers the shipped spectrum; the optional per-band mix is
+        // applied by InitializeSpectrum after its band-specific weighting.
+        constexpr double CrossAngle = 1.10;
+        const double NativeBase = .636639 * FMath::Square(FMath::Cos(Theta));
         const double WindAngle = FMath::DegreesToRadians(double(Profile.WindAngleDegrees + Band.WindAngleOffset));
-        const double Direction = DirectionNormalization(S) * FMath::Pow(FMath::Abs(FMath::Cos(.5*(Theta-WindAngle))), 2.*S);
-        Energy *= FMath::Lerp(Base, Direction, double(Band.SpreadBlend));
+        const double NativeDirection = DirectionNormalization(S) * FMath::Pow(FMath::Abs(FMath::Cos(.5*(Theta-WindAngle))), 2.*S);
+        const double NativeAngular = FMath::Lerp(NativeBase, NativeDirection, double(Band.SpreadBlend));
+        double Angular = NativeAngular;
+        if (CrossSea > 0.)
+        {
+            const double CrossBase = .636639 * FMath::Square(FMath::Cos(Theta-CrossAngle));
+            const double CrossDirection = DirectionNormalization(S) * FMath::Pow(FMath::Abs(FMath::Cos(.5*(Theta-WindAngle-CrossAngle))), 2.*S);
+            const double CrossAngular = FMath::Lerp(CrossBase, CrossDirection, double(Band.SpreadBlend));
+            Angular = FMath::Lerp(NativeAngular, CrossAngular, FMath::Clamp(CrossSea, 0., 1.));
+        }
+        Energy *= Angular;
         const double SechSquared = KD < 20. ? 1. / FMath::Square(FMath::Cosh(KD)) : 0.;
         const double Derivative = .5 * G * (Tanh + KD * SechSquared) / Omega;
         return FMath::Max(0., 2. * Energy * FMath::Exp(-.0001*K*K) * FMath::Abs(Derivative) / K * FMath::Square(Tau/Band.PatchLength));
     }
 
-    UTextureRenderTarget2D* CreateField(UObject* Owner)
+    bool IsReferenceVisualProfile(const UOceanSpectrumProfile* Profile)
+    {
+        return Profile && (Profile->GetName().Equals(TEXT("DA_DockWater"), ESearchCase::IgnoreCase)
+            || Profile->GetName().Equals(TEXT("DA_SolomonWater"), ESearchCase::IgnoreCase));
+    }
+
+    double ReferenceCrossSeaScale(const UOceanSpectrumProfile* Profile)
+    {
+        if (!IsReferenceVisualProfile(Profile)) return 0.;
+        static const double Value = [] { float V = 0.f; FParse::Value(FCommandLine::Get(), TEXT("OceanCrossSea="), V); return double(FMath::Clamp(V, 0.f, 1.f)); }();
+        return Value;
+    }
+
+    double ReferenceMotionScale(const UOceanSpectrumProfile* Profile)
+    {
+        if (!IsReferenceVisualProfile(Profile)) return 1.;
+        static const double Value = [] { float V = 1.f; FParse::Value(FCommandLine::Get(), TEXT("OceanMotionScale="), V); return double(FMath::Clamp(V, .25f, 1.5f)); }();
+        return Value;
+    }
+
+    // Apply a continuous macro-scale domain warp before each periodic FFT lookup.
+    // Work in double precision so buoyancy remains stable far from the world origin.
+    FVector2d WarpMacroOceanCoordinate(const FVector2d& Position, double UnitCentimeters, double Strength)
+    {
+        if (Strength <= 0.) return Position;
+        const double WorldX = Position.X * UnitCentimeters;
+        const double WorldY = Position.Y * UnitCentimeters;
+        const double A = Tau * FMath::Fmod(WorldX / 43000. + WorldY / 71000., 1.);
+        const double B = Tau * FMath::Fmod(WorldX / 67000. - WorldY / 51000., 1.);
+        const double C = Tau * FMath::Fmod(WorldX / 181000. + WorldY / 257000., 1.);
+        const FVector2d WarpCentimeters(
+            2400. * FMath::Sin(A) + 1300. * FMath::Sin(B + 1.2) + 1500. * FMath::Sin(C + .4),
+            2200. * FMath::Cos(B) + 1000. * FMath::Cos(A - .7) + 1300. * FMath::Cos(C - 1.1));
+        return Position + WarpCentimeters * (Strength / UnitCentimeters);
+    }
+
+    UTextureRenderTarget2D* CreateField(UObject* Owner, TextureGroup SamplerGroup = TEXTUREGROUP_RenderTarget)
     {
         UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>(Owner);
         Target->ClearColor = FLinearColor::Black;
@@ -64,11 +155,30 @@ namespace
         Target->bAutoGenerateMips = true;
         Target->AddressX = TA_Wrap; Target->AddressY = TA_Wrap;
         Target->MipsAddressU = TA_Wrap; Target->MipsAddressV = TA_Wrap;
-        Target->Filter = TF_Trilinear;
+        Target->Filter = SamplerGroup == TEXTUREGROUP_RenderTarget ? TF_Trilinear : TF_Default;
+        Target->LODGroup = SamplerGroup;
         Target->InitCustomFormat(SpectrumResolution, SpectrumResolution, PF_FloatRGBA, true);
         Target->UpdateResourceImmediate(true);
         return Target;
     }
+}
+
+const FNavalDockContrastSettings* UOceanSpectrumProfile::ActiveDockContrast() const
+{
+    return Daylight.DockContrast.AmbientSH.Num() == 7
+        && !FParse::Param(FCommandLine::Get(), TEXT("LegacyCloudContrast"))
+        && !FParse::Param(FCommandLine::Get(), TEXT("LegacyWaterOptics"))
+        && !FParse::Param(FCommandLine::Get(), TEXT("LegacyWaterLighting"))
+        ? &Daylight.DockContrast : nullptr;
+}
+
+FLinearColor UOceanSpectrumProfile::SceneSolarAngles() const
+{
+    if (!Daylight.SkyMaterial) return SolarAngles;
+    const FNavalDockContrastSettings* Dock = ActiveDockContrast();
+    const FLinearColor Native = Dock ? Dock->SolarAngles : Daylight.SolarAngles;
+    // Convert the native incoming ray to UE (Z,-X,Y) and reverse it toward the light.
+    return FLinearColor(180.f - Native.R, Native.G, Native.B, Native.A);
 }
 
 UOceanSpectrumProfile::UOceanSpectrumProfile()
@@ -111,6 +221,32 @@ void USpectralOceanComponent::BeginPlay()
     }
     if (!Profile) Profile = LoadObject<UOceanSpectrumProfile>(nullptr, TEXT("/Game/Naval/DA_OceanProfile.DA_OceanProfile"));
     if (!Profile) Profile = NewObject<UOceanSpectrumProfile>(this);
+    if (IsReferenceVisualProfile(Profile))
+    {
+        // query_displacements_cs samples the authored DDS red channel at mip 1.
+        // The packaged CPU copy avoids depending on the renderer's texture format
+        // or whether the texture bulk data stays resident after the GPU upload.
+        TArray<uint8> MipData;
+        const FString MipPath = FPaths::ProjectContentDir() / TEXT("Naval/OceanV2/CPU/waves_variation_mip1.bin");
+        int32 Dimensions[2] = {};
+        constexpr int32 HeaderBytes = sizeof(Dimensions);
+        if (FFileHelper::LoadFileToArray(MipData, *MipPath) && MipData.Num() >= HeaderBytes)
+        {
+            FMemory::Memcpy(Dimensions, MipData.GetData(), HeaderBytes);
+            const int32 PixelCount = MipData.Num() - HeaderBytes;
+            if (Dimensions[0] > 0 && Dimensions[1] > 0 && int64(Dimensions[0]) * Dimensions[1] == PixelCount)
+            {
+                SourceVariationMipRed.Append(MipData.GetData() + HeaderBytes, PixelCount);
+                SourceVariationMipWidth = Dimensions[0];
+                SourceVariationMipHeight = Dimensions[1];
+            }
+        }
+        if (SourceVariationMipRed.IsEmpty())
+            UE_LOG(LogTemp, Warning, TEXT("Missing or invalid original query mip: %s"), *MipPath);
+        UE_LOG(LogTemp, Display, TEXT("OCEAN_SOURCE_QUERY variation_mip=%dx%d mode=%s"),
+            SourceVariationMipWidth, SourceVariationMipHeight,
+            SourceVariationMipRed.IsEmpty() ? TEXT("native_band0_unmodulated") : TEXT("native_band0"));
+    }
     InitializeSpectrum();
     ActiveOcean = this;
     if (FParse::Param(FCommandLine::Get(), TEXT("OceanFarQueryValidate")))
@@ -156,9 +292,22 @@ void USpectralOceanComponent::EndPlay(const EEndPlayReason::Type Reason)
 void USpectralOceanComponent::InitializeSpectrum()
 {
     const int Count = FMath::Min(Profile->Bands.Num(), 3);
+    const double CrossSea = ReferenceCrossSeaScale(Profile);
+    const bool bSourceAnisotropy = IsReferenceVisualProfile(Profile)
+        && !FParse::Param(FCommandLine::Get(), TEXT("OceanSourceTrilinear"));
+    if (bSourceAnisotropy)
+    {
+        const UTextureLODSettings* LodSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+        UE_LOG(LogTemp, Display, TEXT("OCEAN_SOURCE_GRADIENT_SAMPLERS long_medium=%d short=%d"),
+            LodSettings->GetTextureLODGroup(TEXTUREGROUP_Project01).MaxAniso,
+            LodSettings->GetTextureLODGroup(TEXTUREGROUP_Project02).MaxAniso);
+    }
     for (int BandIndex = 0; BandIndex < Count; ++BandIndex)
     {
         const FNavalSpectrumBand& Band = Profile->Bands[BandIndex];
+        // Preserve the broad native swell while crossing progressively more
+        // of the medium and short crests. A CLI value of .5 gives .15/.30/.50.
+        const double BandCrossSea = CrossSea * (BandIndex == 0 ? .30 : BandIndex == 1 ? .60 : 1.0);
         const double LowK = Profile->bUseSourceBandWindows
             ? (BandIndex == 0 ? .0001 : Tau * Profile->SpectrumIntersection / Band.PatchLength)
             : Tau / Band.MaximumWaveLength;
@@ -168,6 +317,7 @@ void USpectralOceanComponent::InitializeSpectrum()
         TArray<FVector2f> H0;
         H0.SetNumZeroed(SpectrumResolution*SpectrumResolution);
         FRandomStream Random(Profile->Seed + BandIndex*7919);
+        double NativeBandPower = 0., MixedBandPower = 0.;
         for (int Y=0; Y<SpectrumResolution; ++Y) for (int X=0; X<SpectrumResolution; ++X)
         {
             if (X == SpectrumResolution/2 || Y == SpectrumResolution/2) continue;
@@ -183,18 +333,48 @@ void USpectralOceanComponent::InitializeSpectrum()
             // The negative choppiness below makes the same change for -i*k*H.
             // Source (X,Z) maps to UE (Z,-X). Rotate the query back into source axes.
             const double Theta = FMath::Atan2(-KY,-KX) + (Profile->bUseSourceBandWindows ? PI*.5 : 0.);
-            double Density = SpectrumDensity(K, Theta, Band, *Profile);
+            double NativeDensity = SpectrumDensity(K, Theta, Band, *Profile, 0.);
+            double CrossDensity = BandCrossSea > 0.
+                ? SpectrumDensity(K, Theta, Band, *Profile, 1.) : NativeDensity;
             if (Profile->bUseSourceBandWindows && BandIndex == 0 && Profile->LargeWave.Amplitude > 0)
             {
                 FNavalSpectrumBand Large = Profile->LargeWave;
                 Large.PatchLength = Band.PatchLength;
-                Density += SpectrumDensity(K, Theta, Large, *Profile);
+                const double LargeNative = SpectrumDensity(K, Theta, Large, *Profile, 0.);
+                NativeDensity += LargeNative;
+                CrossDensity += BandCrossSea > 0.
+                    ? SpectrumDensity(K, Theta, Large, *Profile, 1.)
+                    : LargeNative;
             }
+            const double Density = FMath::Lerp(NativeDensity, CrossDensity, BandCrossSea);
             const double Amplitude = FMath::Sqrt(Density) * Profile->HeightScale;
-            const double Radius = FMath::Sqrt(-2. * FMath::Loge(FMath::Max(1.e-7, double(Random.FRand()))));
-            const double Angle = Tau * Random.FRand();
-            H0[Y*SpectrumResolution+X] = FVector2f(Amplitude * Radius * FMath::Cos(Angle), Amplitude * Radius * FMath::Sin(Angle));
+            FVector2f Gaussian;
+            if (Profile->bUseSourceBandWindows)
+            {
+                Gaussian = SourceSpectrumGaussian(SX, SY);
+            }
+            else
+            {
+                const double Radius = FMath::Sqrt(-2. * FMath::Loge(FMath::Max(1.e-7, double(Random.FRand()))));
+                const double Angle = Tau * Random.FRand();
+                Gaussian = FVector2f(Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle));
+            }
+            H0[Y*SpectrumResolution+X] = Gaussian * float(Amplitude);
+            const double GaussianPower = Gaussian.SizeSquared();
+            NativeBandPower += NativeDensity * GaussianPower;
+            MixedBandPower += Density * GaussianPower;
         }
+        // The finite 256-square FFT lattice is not rotationally invariant.
+        // Match each realized band's RMS to its native counterpart using the
+        // same Gaussian draws, without changing the crossing distribution.
+        float CrossEnergyGain = 1.f;
+        if (BandCrossSea > 0. && MixedBandPower > 0.)
+        {
+            CrossEnergyGain = float(FMath::Sqrt(NativeBandPower/MixedBandPower));
+            for (FVector2f& Value : H0) Value *= CrossEnergyGain;
+        }
+        UE_LOG(LogTemp,Display,TEXT("OCEAN_CROSS_SEA band=%d fraction=%.2f rms_gain=%.5f"),
+            BandIndex,BandCrossSea,CrossEnergyGain);
         TArray<FLinearColor> Pixels;
         Pixels.SetNumZeroed(SpectrumResolution*SpectrumResolution);
         TArray<FMode> Modes;
@@ -224,7 +404,11 @@ void USpectralOceanComponent::InitializeSpectrum()
         Texture->UpdateResource();
         InitialSpectra.Add(Texture);
         Displacements.Add(CreateField(this));
-        GradientA.Add(CreateField(this)); GradientB.Add(CreateField(this));
+        TextureGroup GradientSampler = TEXTUREGROUP_RenderTarget;
+        if (bSourceAnisotropy)
+            GradientSampler = BandIndex == 2 ? TEXTUREGROUP_Project02 : TEXTUREGROUP_Project01;
+        GradientA.Add(CreateField(this, GradientSampler));
+        GradientB.Add(CreateField(this, GradientSampler));
         Moments.Add(CreateField(this));
         FullModes.Add(Modes);
         Modes.Sort([](const FMode& A,const FMode& B){return A.Power>B.Power;});
@@ -244,7 +428,7 @@ void USpectralOceanComponent::TickComponent(float Dt,ELevelTick Type,FActorCompo
 {
     Super::TickComponent(Dt,Type,Tick);
     if (!Profile || InitialSpectra.IsEmpty()) return;
-    SimulationTime=GetWorld()->GetTimeSeconds()*Profile->WaveTimeScale;
+    SimulationTime=GetWorld()->GetTimeSeconds()*Profile->WaveTimeScale*ReferenceMotionScale(Profile);
     TArray<FOceanFFTBandDispatch> Bands;
     for(int Index=0;Index<InitialSpectra.Num();++Index)
     {
@@ -301,6 +485,14 @@ void USpectralOceanComponent::ApplyToMaterial(UMaterialInstanceDynamic* Material
     }
     Material->SetVectorParameterValue(TEXT("PatchLengths"),Lengths);
     Material->SetScalarParameterValue(TEXT("WaveTime"),GetWorld()->GetTimeSeconds());
+    // Wake ribbon and bow-foam materials also use the ocean WPO expression;
+    // they receive ApplyToMaterial without the ocean-only appearance setup.
+    Material->SetVectorParameterValue(TEXT("SourceVariation"),Profile->Variation);
+    Material->SetVectorParameterValue(TEXT("SourceVariationExtra"),Profile->VariationExtra);
+    Material->SetScalarParameterValue(TEXT("SourceFidelity"),IsReferenceVisualProfile(Profile) ? 1.f : 0.f);
+    float MacroWarpStrength = IsReferenceVisualProfile(Profile) ? 0.f : 1.f;
+    FParse::Value(FCommandLine::Get(), TEXT("OceanMacroWarp="), MacroWarpStrength);
+    Material->SetScalarParameterValue(TEXT("MacroWarpStrength"),FMath::Clamp(MacroWarpStrength,0.f,1.f));
 }
 
 void USpectralOceanComponent::ApplyAppearance(UMaterialInstanceDynamic* Material) const
@@ -309,33 +501,73 @@ void USpectralOceanComponent::ApplyAppearance(UMaterialInstanceDynamic* Material
     const FString ProfileName = Profile->GetName();
     const bool bSourceProfile = ProfileName.Equals(TEXT("DA_DockWater"), ESearchCase::IgnoreCase)
         || ProfileName.Equals(TEXT("DA_SolomonWater"), ESearchCase::IgnoreCase);
-    if (Profile->ReflectionProbe) Material->SetTextureParameterValue(TEXT("SourceReflectionProbe"), Profile->ReflectionProbe);
+    if (Profile->ReflectionProbe)
+    {
+        Material->SetTextureParameterValue(TEXT("SourceReflectionProbe"), Profile->ReflectionProbe);
+        Material->SetTextureParameterValue(TEXT("SourceEnvironmentProbe"), Profile->ReflectionProbe);
+    }
     Material->SetVectorParameterValue(TEXT("SourceVariation"), Profile->Variation);
     Material->SetVectorParameterValue(TEXT("SourceVariationExtra"), Profile->VariationExtra);
     Material->SetVectorParameterValue(TEXT("SourceFoamSurface"), Profile->FoamSurface);
+    Material->SetVectorParameterValue(TEXT("SourceFoamSubsurfaceRamps"), Profile->FoamSubsurfaceRamps);
+    Material->SetVectorParameterValue(TEXT("SourceFoamSubsurfaceParams"), Profile->FoamSubsurfaceParams);
     Material->SetScalarParameterValue(TEXT("SourceFoamHats"), Profile->FoamHats);
+    const bool bHasSourceFoamSH = Profile->FoamSH.Num() == 7;
+    Material->SetScalarParameterValue(TEXT("SourceFoamSHEnabled"), bHasSourceFoamSH ? 1.f : 0.f);
+    if (bHasSourceFoamSH)
+        for (int32 Index = 0; Index < 7; ++Index)
+            Material->SetVectorParameterValue(FName(*FString::Printf(TEXT("SourceFoamSH%d"), Index)), Profile->FoamSH[Index]);
     Material->SetVectorParameterValue(TEXT("FoamFilaments"), Profile->FoamFilaments);
     // Material-only detail: preserve the source FFT displacement and physics.
     // The source shader has no independent normal map; reuse its third FFT
     // gradient at a denser footprint so visual scale can be A/B checked.
-    float RippleStrength = bSourceProfile ? .35f : 0.f;
+    float RippleStrength = 0.f;
     float RippleFrequency = bSourceProfile ? 2.f : 1.f;
     FParse::Value(FCommandLine::Get(), TEXT("RippleStrength="), RippleStrength);
     FParse::Value(FCommandLine::Get(), TEXT("RippleFrequency="), RippleFrequency);
     RippleStrength = FMath::Clamp(RippleStrength, 0.f, 1.f);
     RippleFrequency = FMath::Clamp(RippleFrequency, 1.f, 3.f);
+    // UE visual adapter: independent 23 m crossed slopes break directional
+    // reflection bands without changing FFT displacement or buoyancy.
+    float OceanCrossSlope = 0.f;
+    FParse::Value(FCommandLine::Get(), TEXT("OceanCrossSlope="), OceanCrossSlope);
+    OceanCrossSlope = FMath::Clamp(OceanCrossSlope, 0.f, .4f);
     Material->SetVectorParameterValue(TEXT("WaterDetailStrength"), bSourceProfile
-        ? FLinearColor(0.f, 0.f, RippleStrength, RippleFrequency)
+        ? FLinearColor(OceanCrossSlope, OceanCrossSlope * .25f, RippleStrength, RippleFrequency)
         : FLinearColor(.32f, .10f, 0.f, 0.f));
-    Material->SetScalarParameterValue(TEXT("SolarGlitterGain"), bSourceProfile ? 1.f : 4.8f);
+    float MacroWarpStrength = bSourceProfile ? 0.f : 1.f;
+    FParse::Value(FCommandLine::Get(), TEXT("OceanMacroWarp="), MacroWarpStrength);
+    Material->SetScalarParameterValue(TEXT("MacroWarpStrength"), FMath::Clamp(MacroWarpStrength, 0.f, 1.f));
+    float OceanVertexFilter = bSourceProfile ? 1.f : 0.f;
+    FParse::Value(FCommandLine::Get(), TEXT("OceanVertexFilter="), OceanVertexFilter);
+    Material->SetScalarParameterValue(TEXT("OceanVertexFilter"), FMath::Clamp(OceanVertexFilter, 0.f, 1.f));
+    // UE light-unit adapter. The authored sunGlitterIntensity remains unchanged.
+    float SourceSolarGlitterGain = 1.f;
+    FParse::Value(FCommandLine::Get(), TEXT("SourceSolarGlitterGain="), SourceSolarGlitterGain);
+    SourceSolarGlitterGain = FMath::Clamp(SourceSolarGlitterGain, 1.f, 8.f);
+    Material->SetScalarParameterValue(TEXT("SolarGlitterGain"), bSourceProfile ? SourceSolarGlitterGain : 4.8f);
+    if (bSourceProfile) UE_LOG(LogTemp, Display, TEXT("OCEAN_GLITTER_ADAPTER gain=%.3f authored_intensity=%.4f"),
+        SourceSolarGlitterGain, Profile->GlitterIntensity);
     Material->SetScalarParameterValue(TEXT("SourceFidelity"), bSourceProfile ? 1.f : 0.f);
     float SourceOpticsDebug = 0.f;
     FParse::Value(FCommandLine::Get(), TEXT("SourceOpticsDebug="), SourceOpticsDebug);
-    Material->SetScalarParameterValue(TEXT("SourceOpticsDebug"), FMath::Clamp(SourceOpticsDebug, 0.f, 5.f));
+    Material->SetScalarParameterValue(TEXT("SourceOpticsDebug"), FMath::Clamp(SourceOpticsDebug, 0.f, 15.f));
+    float SourceReflectionMipBias = 0.f;
+    FParse::Value(FCommandLine::Get(), TEXT("SourceReflectionMipBias="), SourceReflectionMipBias);
+    Material->SetScalarParameterValue(TEXT("SourceReflectionMipBias"),
+        FMath::Clamp(SourceReflectionMipBias, -3.f, 3.f));
+    float OceanFarFresnelIntegration = 0.f;
+    float OceanAngularLobe = 0.f;
+    FParse::Value(FCommandLine::Get(), TEXT("OceanFarFresnelIntegration="), OceanFarFresnelIntegration);
+    FParse::Value(FCommandLine::Get(), TEXT("OceanAngularLobe="), OceanAngularLobe);
+    Material->SetScalarParameterValue(TEXT("OceanFarFresnelIntegration"),
+        FMath::Clamp(OceanFarFresnelIntegration, 0.f, 1.f));
+    Material->SetScalarParameterValue(TEXT("OceanAngularLobe"),
+        FMath::Clamp(OceanAngularLobe, 0.f, 1.f));
     float FoamDebug = 0.f, FoamStyle = bSourceProfile ? 0.f : 1.f;
     FParse::Value(FCommandLine::Get(), TEXT("FoamDebug="), FoamDebug);
     FParse::Value(FCommandLine::Get(), TEXT("FoamStyle="), FoamStyle);
-    Material->SetScalarParameterValue(TEXT("FoamDebug"), FMath::Clamp(FoamDebug, 0.f, 5.f));
+    Material->SetScalarParameterValue(TEXT("FoamDebug"), FMath::Clamp(FoamDebug, 0.f, 6.f));
     float FarGroupGain = bSourceProfile ? 0.f : .5f;
     FParse::Value(FCommandLine::Get(), TEXT("FarGroupGain="), FarGroupGain);
     Material->SetScalarParameterValue(TEXT("FarGroupGain"), FMath::Clamp(FarGroupGain, 0.f, 2.f));
@@ -355,6 +587,22 @@ void USpectralOceanComponent::ApplyAppearance(UMaterialInstanceDynamic* Material
     Material->SetVectorParameterValue(TEXT("WaterAbsorptionPerCm"), Profile->AbsorptionPerCm);
     Material->SetVectorParameterValue(TEXT("SourceTurbidity"), Profile->Turbidity);
     Material->SetVectorParameterValue(TEXT("SourceSolarColor"), Profile->SolarColor);
+    Material->SetVectorParameterValue(TEXT("SourceSubsurfaceSun"), Profile->SourceSubsurfaceSun);
+    Material->SetVectorParameterValue(TEXT("SourceSubsurfaceEnv"), Profile->SourceSubsurfaceEnv);
+    Material->SetVectorParameterValue(TEXT("SourceSubsurfaceColor"), Profile->SourceSubsurfaceColor);
+    float NearTransmission = .08f;
+    FParse::Value(FCommandLine::Get(), TEXT("SourceNearTransmission="), NearTransmission);
+    Material->SetScalarParameterValue(TEXT("SourceNearTransmission"), FMath::Clamp(NearTransmission, 0.f, .2f));
+    float SourceBodyGain = .30f;
+    FParse::Value(FCommandLine::Get(), TEXT("SourceBodyGain="), SourceBodyGain);
+    Material->SetScalarParameterValue(TEXT("SourceBodyGain"), FMath::Clamp(SourceBodyGain, .05f, 1.f));
+    // UE deep-water in-scattering adapter for the unavailable pre-water scene colour.
+    float SourceWaterFloorGain = 1.6f;
+    FParse::Value(FCommandLine::Get(), TEXT("SourceWaterFloorGain="), SourceWaterFloorGain);
+    SourceWaterFloorGain = FMath::Clamp(SourceWaterFloorGain, .5f, 2.5f);
+    Material->SetVectorParameterValue(TEXT("DeepWaterFloor"), FLinearColor(
+        .015f * SourceWaterFloorGain, .025f * SourceWaterFloorGain,
+        .030f * SourceWaterFloorGain, 1.f));
     Material->SetScalarParameterValue(TEXT("SourceGlitterIntensity"), Profile->GlitterIntensity);
     Material->SetScalarParameterValue(TEXT("SourceGlitterGlossiness"), Profile->GlitterGlossiness);
 }
@@ -378,8 +626,85 @@ double USpectralOceanComponent::EvaluateHeight(const TArray<FMode>& Modes,const 
 double USpectralOceanComponent::SampleHeight(const FVector& Position,double Time) const
 {
     if(!Profile)return 0.;
-    Time *= Profile->WaveTimeScale;
+    Time *= Profile->WaveTimeScale*ReferenceMotionScale(Profile);
     UpdatePhysicsPhases(Time);
+    if (IsReferenceVisualProfile(Profile) && !Profile->Bands.IsEmpty())
+    {
+        // Native query_displacements_cs_000: unwarped band 0, variation mip 1,
+        // four inverse-horizontal iterations, then one height lookup. The CPU
+        // evaluates retained Fourier modes in place of sampling the GPU mip.
+        const double UnitCm = FMath::Max(1., double(Profile->SpectrumUnitCentimeters));
+        const FVector2d Desired(Position.X / UnitCm, Position.Y / UnitCm);
+        FVector Camera = FVector::ZeroVector;
+        if (UWorld* World = GetWorld())
+            if (APlayerController* Controller = World->GetFirstPlayerController())
+            {
+                FRotator Rotation;
+                Controller->GetPlayerViewPoint(Camera, Rotation);
+            }
+        const double HeightRamp = FMath::Clamp(FMath::Abs(double(Camera.Z)) / 450000. - .1, 0., 1.);
+        auto VariationAmplitude = [this, UnitCm, HeightRamp](const FVector2d& Point)
+        {
+            if (SourceVariationMipRed.IsEmpty()) return 1.;
+            const double Scale = double(Profile->Variation.A) * .001 * UnitCm / 1500.;
+            const double U = -Point.Y * Scale * SourceVariationMipWidth - .5;
+            const double V = Point.X * Scale * SourceVariationMipHeight - .5;
+            const int32 X0 = FMath::FloorToInt(U), Y0 = FMath::FloorToInt(V);
+            const double FX = U - X0, FY = V - Y0;
+            auto Red = [this](int32 X, int32 Y)
+            {
+                X = (X % SourceVariationMipWidth + SourceVariationMipWidth) % SourceVariationMipWidth;
+                Y = (Y % SourceVariationMipHeight + SourceVariationMipHeight) % SourceVariationMipHeight;
+                return double(SourceVariationMipRed[Y * SourceVariationMipWidth + X]) / 255.;
+            };
+            const double Raw = FMath::Lerp(FMath::Lerp(Red(X0,Y0),Red(X0+1,Y0),FX),
+                FMath::Lerp(Red(X0,Y0+1),Red(X0+1,Y0+1),FX),FY);
+            const double Var = FMath::Clamp(Raw + double(Profile->Variation.R), 0., 1.);
+            const double Threshold = FMath::Max(.000001, double(Profile->Variation.B));
+            const double Low = Threshold * double(Profile->VariationExtra.G);
+            const double T = FMath::Clamp((Var - Low) / FMath::Max(.000001, Threshold - Low), 0., 1.);
+            const double Ramp = T * T * (3. - 2. * T);
+            const double Power = FMath::Lerp(double(Profile->Variation.G), 1.,
+                FMath::Clamp(Ramp + HeightRamp, 0., 1.));
+            return FMath::Pow(FMath::Max(Var, 1.e-6), Power);
+        };
+        auto Displacement = [this](const FVector2d& Point, double& Height)
+        {
+            const double Period = FMath::Max(1., double(Profile->Bands[0].PatchLength));
+            const FVector2d Wrapped(FMath::Fmod(Point.X, Period), FMath::Fmod(Point.Y, Period));
+            FVector2d Horizontal = FVector2d::ZeroVector;
+            Height = 0.;
+            for (int32 Index = 0; Index < PhysicsModes.Num(); ++Index)
+            {
+                const FMode& Mode = PhysicsModes[Index];
+                if (Mode.BandIndex != 0) continue;
+                const FPhysicsPhase& Phase = PhysicsPhases[Index];
+                float S, C;
+                FMath::SinCos(&S, &C, float(double(Mode.K.X) * Wrapped.X
+                    + double(Mode.K.Y) * Wrapped.Y));
+                const double Choppy = (Phase.Real * S + Phase.Imag * C) * Phase.ChoppyOverK;
+                Horizontal.X += Mode.K.X * Choppy;
+                Horizontal.Y += Mode.K.Y * Choppy;
+                Height += Phase.Real * C - Phase.Imag * S;
+            }
+            return Horizontal;
+        };
+        FVector2d Undisplaced = Desired;
+        double UnusedHeight = 0.;
+        for (int Iteration = 0; Iteration < 4; ++Iteration)
+            Undisplaced = Desired - Displacement(Undisplaced, UnusedHeight)
+                * VariationAmplitude(Undisplaced);
+        double Height = 0.;
+        Displacement(Undisplaced, Height);
+        return Height * VariationAmplitude(Undisplaced) * UnitCm;
+    }
+    static const double MacroWarpStrength = []
+    {
+        float Value = 1.f;
+        FParse::Value(FCommandLine::Get(), TEXT("OceanMacroWarp="), Value);
+        return double(FMath::Clamp(Value, 0.f, 1.f));
+    }();
+    const double UnitCentimeters = FMath::Max(1., double(Profile->SpectrumUnitCentimeters));
     // The source query shader also iterates four times to invert horizontal choppiness.
     const FVector2d Desired=FVector2d(Position.X,Position.Y)/Profile->SpectrumUnitCentimeters;
     FVector2d Undisplaced=Desired;
@@ -398,7 +723,7 @@ double USpectralOceanComponent::SampleHeight(const FVector& Position,double Time
     {
         FVector2d Offset=FVector2d::ZeroVector;
         FVector2d Wrapped[3];
-        WrappedPosition(Undisplaced, Wrapped);
+        WrappedPosition(WarpMacroOceanCoordinate(Undisplaced, UnitCentimeters, MacroWarpStrength), Wrapped);
         for(int32 Index=0;Index<PhysicsModes.Num();++Index)
         {
             const FMode& Mode=PhysicsModes[Index];
@@ -414,7 +739,7 @@ double USpectralOceanComponent::SampleHeight(const FVector& Position,double Time
     }
     double Height=0.;
     FVector2d Wrapped[3];
-    WrappedPosition(Undisplaced, Wrapped);
+    WrappedPosition(WarpMacroOceanCoordinate(Undisplaced, UnitCentimeters, MacroWarpStrength), Wrapped);
     for(int32 Index=0;Index<PhysicsModes.Num();++Index)
     {
         const FMode& Mode=PhysicsModes[Index];

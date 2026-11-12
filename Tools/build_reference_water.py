@@ -1,6 +1,9 @@
 """Import the two water presets identified in the user's WoWS captures."""
 from pathlib import Path
+import base64
 import json
+import runpy
+import struct
 
 import unreal
 
@@ -65,6 +68,11 @@ def write_profile(asset_name, map_name, weather_name, source):
     }.items():
         large.set_editor_property(name, sim(key + "LargeWave"))
     color = unreal.LinearColor
+    source_sh = json.loads((ROOT / "Config" / "SourceFoamSH.json").read_text(encoding="utf-8"))
+    sh_key = f"{map_name}/{weather_name}"
+    foam_sh = [color(*row) for row in source_sh["presets"][sh_key]["packed_sh"]]
+    if len(foam_sh) != 7:
+        raise RuntimeError("Expected seven packed source foam SH vectors for " + sh_key)
     absorption = [4.60517025 * optics("waterTransparency") / max(.01, v) / 1500
                   for v in optics("rgbAbsorption")[:3]]
     properties = {
@@ -84,12 +92,21 @@ def write_profile(asset_name, map_name, weather_name, source):
                                  sim("UVWarpingAmplitude"), sim("UVWarpingFrequency")),
         "foam_surface": color(foam("deformFoamMult"), foam("foamTextureScale"),
                               foam("foamSurfaceRampMin"), foam("foamFadeFactor")),
+        "foam_subsurface_ramps": color(*foam("foamDeepSubSurfRamp"), *foam("foamSubSurfRamp")),
+        "foam_subsurface_params": color(foam("foamSubSurfDepth"), foam("foamDeepSubSurfMult"),
+                                         foam("foamSubSurfMult"), optics("refrTotalFactor")),
+        "foam_sh": foam_sh,
         "water_optics": color(optics("reflectionMapSpecIntensity"), optics("reflectionMapSpecRoughness"),
                               optics("momentsFresnelInfluence"), optics("waveSharpFactor")),
         "absorption_per_cm": color(*absorption, 0),
         "turbidity": color(*optics("turbidColor")[:3], optics("turbidGlobalBrightness")),
         "solar_color": color(*sun("color")),
         "solar_angles": color(sun("yaw"), sun("pitch"), sun("angularSize", .53), 0),
+        "source_subsurface_sun": color(optics("subSurfaceThicknessMinSun"), optics("subSurfaceThicknessMaxSun"),
+                                       optics("subSurfaceBrightnessSun"), optics("subSurfaceSunFalloff")),
+        "source_subsurface_env": color(optics("subSurfaceThicknessMinEnv"), optics("subSurfaceThicknessMaxEnv"),
+                                       optics("subSurfaceBrightnessEnv"), optics("subSurfaceNormalSmoothness")),
+        "source_subsurface_color": color(*optics("subSurfaceColor")),
         "glitter_intensity": optics("sunGlitterIntensity"), "glitter_glossiness": optics("sunGlitterGlossiness"),
         "ambient_multiplier": weather["HDR/Environment/ambientLumMultiplier"],
     }
@@ -126,11 +143,120 @@ def write_harbor_profile(source):
     unreal.log("WARSHIPS_FINE_HARBOR_READY patches=431/47/7 time_scale=.72 swell_gain=2.4 foam_coverage=.85x")
 
 
+def apply_ocean_sunny_lighting(profile):
+    settings = json.loads((ROOT / "Research/ocean_v2/ocean_settings.json").read_text(encoding="utf-8"))
+    prefix = "/space.ubersettings/Root/Weather[Sunny]/"
+
+    def field(group, name):
+        return settings[f"{prefix}{group}/settings/{name}"]
+
+    def number(group, name):
+        return float(field(group, name))
+
+    def vector(group, *names):
+        return unreal.LinearColor(*(number(group, name) for name in names))
+
+    def components(group, name):
+        return [float(value) for value in field(group, name).split()]
+
+    sky_path = CONTENT + "/M_OceanSunnySourceSky"
+    probe_path = CONTENT + "/T_OceanSunnyProbe"
+    scene_probe_path = CONTENT + "/T_OceanSunnySceneProbe"
+    if not all(ASSETS.does_asset_exist(path) for path in (sky_path, probe_path, scene_probe_path)):
+        runpy.run_path(str(ROOT / "Tools/build_source_sky.py"), run_name="__main__")
+    sky = ASSETS.load_asset(sky_path)
+    probe = ASSETS.load_asset(probe_path)
+    scene_probe = ASSETS.load_asset(scene_probe_path)
+    cloud_materials = {key: "/Game/Naval/M_SourceCloud" + suffix for key, suffix in (
+        ("cloud_shadow_material", "Shadow"), ("cloud_projection_material", "SunProjection"))}
+    if not all(ASSETS.does_asset_exist(path) for path in cloud_materials.values()):
+        runpy.run_path(str(ROOT / "Tools/build_source_clouds.py"), run_name="__main__")
+    if not isinstance(sky, unreal.MaterialInterface) or not all(isinstance(cube, unreal.TextureCube) for cube in (probe, scene_probe)):
+        raise RuntimeError("Invalid Ocean Sunny sky or reflection probe")
+
+    source_sh = struct.unpack("<27f", base64.b64decode(field("PBS/SphericalHarmonics", "harmonics")))
+    first = [unreal.LinearColor(source_sh[k] - source_sh[18 + k], *source_sh[k + 3:k + 12:3]) for k in range(3)]
+    second = [unreal.LinearColor(source_sh[12 + k], source_sh[15 + k], 3 * source_sh[18 + k], source_sh[21 + k])
+              for k in range(3)]
+    sh = first + second + [unreal.LinearColor(*source_sh[24:27], 0)]
+    optics, foam, fog = "Sea/Optics", "Sea/Foam", "Fog"
+    absorption = [4.60517025 * number(optics, "waterTransparency") / distance / 1500
+                  for distance in components(optics, "rgbAbsorption")[:3]]
+    fog_color = components(fog, "fogColor")
+    daylight = unreal.NavalDaylightSettings()
+    for name, value in {
+        "sky_material": sky, "reflection_probe": probe, "scene_reflection_probe": scene_probe, "ambient_sh": sh,
+        **{key: ASSETS.load_asset(path) for key, path in cloud_materials.items()},
+        "cloud_volume_kilometers": unreal.Vector(*(number("Sky/Volumetrics/LowLayer", name) * .001 for name in
+                                                      ("volumeStart", "volumeHeight", "shadowTracingMaxDistance"))),
+        "cloud_reflection_influence": number(optics + "/SeaShadows", "seaShadowsSurfIntensity"),
+        "solar_color": unreal.LinearColor(*(float(v) for v in field("Sky/Sun", "color").split())),
+        "solar_angles": vector("Sky/Sun", "yaw", "pitch", "angularSize"),
+        "exposure": vector("HDR/Tonemapping", "eyeDarkLimit", "eyeLightLimit", "middleGray"),
+        "tone_curve": vector("HDR/Tonemapping", "gtContrast", "gtLinearSectionStart", "gtLinearSectionLength", "gtBlack"),
+        "bloom_amount": number("HDR/Bloom", "bloomAmount"),
+        "water_optics": vector(optics, "reflectionMapSpecIntensity", "reflectionMapSpecRoughness",
+                               "momentsFresnelInfluence", "waveSharpFactor"),
+        "reflection_range": vector(optics, "reflectionMapSpecSharpness", "momentsFresnelInfluenceStartDist"),
+        "fog_color_density": unreal.LinearColor(*(value * fog_color[3] for value in fog_color[:3]),
+                                                number(fog, "fogDensity")),
+        "fog_shape": vector(fog, "fogHeight", "fogHeightFalloff", "fogNearDistance", "fogREMFactor"),
+        "fog_sky": unreal.LinearColor(number(fog, "skyLow"), number(fog, "skyHigh"),
+                                      number(fog, "fogDensityNoBinocularMult"), 0),
+        "absorption_per_cm": unreal.LinearColor(*absorption, 0),
+        # Native 0x14026da12 multiplies the authored scalar by 0.15 on upload.
+        "turbidity": unreal.LinearColor(*components(optics, "turbidColor")[:3],
+                                       .15 * number(optics, "turbidGlobalBrightness")),
+        "turbidity_secondary": unreal.LinearColor(*components(optics, "turbidColor2")[:3],
+                                                 number(optics, "turbidColor2Amount")),
+        "turbidity_desaturation_power": number(optics, "turbidSecondComponentPow"),
+        "glitter_refraction": vector(optics, "sunGlitterIntensity", "sunGlitterGlossiness", "refrDistortion", "refrTotalFactor"),
+        "subsurface_sun": vector(optics, "subSurfaceThicknessMinSun", "subSurfaceThicknessMaxSun",
+                                  "subSurfaceBrightnessSun", "subSurfaceSunFalloff"),
+        "subsurface_environment": vector(optics, "subSurfaceThicknessMinEnv", "subSurfaceThicknessMaxEnv",
+                                          "subSurfaceBrightnessEnv", "subSurfaceNormalSmoothness"),
+        "subsurface_color": unreal.LinearColor(*components(optics, "subSurfaceColor")),
+        "foam_subsurface_ramps": unreal.LinearColor(*components(foam, "foamDeepSubSurfRamp"),
+                                                   *components(foam, "foamSubSurfRamp")),
+        "foam_subsurface_params": unreal.LinearColor(number(foam, "foamSubSurfDepth"),
+                                                    number(foam, "foamDeepSubSurfMult"),
+                                                    number(foam, "foamSubSurfMult"),
+                                                    number(optics, "refrTotalFactor")),
+    }.items():
+        daylight.set_editor_property(name, value)
+    authored_dock = json.loads((ROOT / "Assets/OceanV4/SourceClouds/DockCloudSettings.json").read_text(encoding="utf-8"))
+    dock_optics = authored_dock["WaterOptics"]
+    dock_sun = authored_dock["Sun"]
+    dock_sh = json.loads((ROOT / "Config/SourceFoamSH.json").read_text(encoding="utf-8"))
+    dock = unreal.NavalDockContrastSettings()
+    for name, value in {
+        "solar_color": unreal.LinearColor(*dock_sun["color"]),
+        "solar_angles": unreal.LinearColor(dock_sun["yaw"], dock_sun["pitch"], number("Sky/Sun", "angularSize"), 0),
+        "ambient_sh": [unreal.LinearColor(*row) for row in dock_sh["presets"]["Dock/Default"]["packed_sh"]],
+        "subsurface_sun": unreal.LinearColor(*(dock_optics[key] for key in (
+            "subSurfaceThicknessMinSun", "subSurfaceThicknessMaxSun", "subSurfaceBrightnessSun", "subSurfaceSunFalloff"))),
+        "subsurface_environment": unreal.LinearColor(*(dock_optics[key] for key in (
+            "subSurfaceThicknessMinEnv", "subSurfaceThicknessMaxEnv", "subSurfaceBrightnessEnv", "subSurfaceNormalSmoothness"))),
+        "subsurface_color": unreal.LinearColor(*dock_optics["subSurfaceColor"]),
+        "turbidity": unreal.LinearColor(*dock_optics["turbidColor"][:3], .15 * dock_optics["turbidGlobalBrightness"]),
+        "turbidity_secondary": unreal.LinearColor(*dock_optics["turbidColor2"][:3], dock_optics["turbidColor2Amount"]),
+        "turbidity_desaturation_power": dock_optics["turbidSecondComponentPow"],
+        "glitter": unreal.Vector2D(dock_optics["sunGlitterIntensity"], dock_optics["sunGlitterGlossiness"]),
+        "cloud_reflection_influence": authored_dock["SeaShadows"]["seaShadowsSurfIntensity"],
+    }.items():
+        dock.set_editor_property(name, value)
+    daylight.set_editor_property("dock_contrast", dock)
+    profile.set_editor_property("daylight", daylight)
+    if not ASSETS.save_loaded_asset(profile):
+        raise RuntimeError("Could not save the Ocean Sunny lighting profile")
+
+
 def main():
     source = json.loads((ROOT / "Config" / "WaterPresets.json").read_text(encoding="utf-8"))
     ASSETS.make_directory(CONTENT)
     write_profile("DA_SolomonWater", "01_solomon_islands", "Cloudy", source)
-    write_profile("DA_DockWater", "Dock", "Default", source)
+    dock = write_profile("DA_DockWater", "Dock", "Default", source)
+    apply_ocean_sunny_lighting(dock)
     write_harbor_profile(source)
     unreal.log("WARSHIPS_REFERENCE_WATER_PROFILES_READY")
 

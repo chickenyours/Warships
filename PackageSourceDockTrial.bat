@@ -1,11 +1,13 @@
 @echo off
 if not defined UE_ROOT set "UE_ROOT=D:\UE5\engine\UE_5.7"
 set "WARSHIPS_ARCHIVE=%~dp0Dist\SourceDockTrial"
+set "WARSHIPS_DDC=%~dp0Saved\LocalDDC"
+if not exist "%WARSHIPS_DDC%" mkdir "%WARSHIPS_DDC%"
 call "%UE_ROOT%\Engine\Build\BatchFiles\Build.bat" WarshipsEditor Win64 Development -Project="%~dp0Warships.uproject" -WaitMutex -NoHotReloadFromIDE -NoUBA -NoPCH -NoSharedPCH -MaxParallelActions=1
 if errorlevel 1 exit /b %errorlevel%
-"%UE_ROOT%\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "%~dp0Warships.uproject" -run=pythonscript -script="%~dp0Tools\prepare_detail_water.py" -unattended -nop4 -nosplash -NullRHI
+"%UE_ROOT%\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "%~dp0Warships.uproject" -run=pythonscript -script="%~dp0Tools\prepare_detail_water.py" -unattended -nop4 -nosplash -NullRHI -DDC=NoZenLocalFallback -LocalDataCachePath="%WARSHIPS_DDC%"
 if errorlevel 1 exit /b %errorlevel%
-call "%UE_ROOT%\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="%~dp0Warships.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -skipbuildeditor -ubtargs="-NoPCH -NoSharedPCH -NoUBA -MaxParallelActions=1" -cook -map=/Game/Maps/Archipelago -stage -pak -iostore -archive -archivedirectory="%WARSHIPS_ARCHIVE%"
+call "%UE_ROOT%\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="%~dp0Warships.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -skipbuildeditor -ubtargs="-NoPCH -NoSharedPCH -NoUBA -MaxParallelActions=1" -cook -AdditionalCookerOptions="-DDC=NoZenLocalFallback -LocalDataCachePath=%WARSHIPS_DDC%" -map=/Game/Maps/Archipelago -stage -pak -iostore -prereqs -nodebuginfo -archive -archivedirectory="%WARSHIPS_ARCHIVE%"
 if errorlevel 1 exit /b %errorlevel%
 copy /Y "%~dp0README.zh-CN.md" "%WARSHIPS_ARCHIVE%\Windows\README.zh-CN.md" >nul
 if errorlevel 1 exit /b 1
@@ -13,6 +15,8 @@ copy /Y "%~dp0NavalGameplay.json" "%WARSHIPS_ARCHIVE%\Windows\NavalGameplay.json
 if errorlevel 1 exit /b 1
 if not exist "%WARSHIPS_ARCHIVE%\Windows\Docs" mkdir "%WARSHIPS_ARCHIVE%\Windows\Docs"
 if not exist "%WARSHIPS_ARCHIVE%\Windows\Docs" exit /b 1
+call :CopyOptional "%~dp0ThirdPartyNotices\DroidSansFallback.txt" "%WARSHIPS_ARCHIVE%\Windows\Docs\DroidSansFallback.txt"
+if errorlevel 1 exit /b 1
 rem Historical research reports are optional in a source-only checkout.
 call :CopyOptional "%~dp0Research\FFT_PORT.zh-CN.md" "%WARSHIPS_ARCHIVE%\Windows\Docs\FFT_PORT.zh-CN.md"
 if errorlevel 1 exit /b 1

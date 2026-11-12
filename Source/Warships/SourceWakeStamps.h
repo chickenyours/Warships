@@ -9,10 +9,7 @@ class UTexture2D;
 class UMaterialInstanceDynamic;
 struct FSourceWakeRuntimeData;
 
-/** Original 13533378 forward surface-foam layers, rasterized by the ocean material.
- * Source numbers/curves: Research/ocean_v4/wake/ship_wake_ledger.json.
- * This is a bounded port of seven layers, not the complete WoWS particle runtime.
- */
+/** Original forward wake and propeller surface-foam layers in the ocean material. */
 UCLASS(ClassGroup=(Naval), meta=(BlueprintSpawnableComponent))
 class WARSHIPS_API USourceWakeStampsComponent : public UActorComponent
 {
@@ -25,19 +22,19 @@ public:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType,
         FActorComponentTickFunction* ThisTickFunction) override;
 
-    /** Texture is 5 x 160 RGBA32F, nearest/clamp, one stamp per row.
+    /** Texture is 5 x 192 RGBA32F, nearest/clamp, one stamp per row.
      * 0=centerXYcm,halfXYcm; 1=cosYaw,sinYaw,frame,atlasKind;
      * 2=original tint RGBA; 3=tilingU,V,flipU,V;
-     * 4=AABB halfXYcm,0,0. Atlas kinds: 0=Noise,1=Foam,2=Dop.
+     * 4=AABB halfXYcm,layer,ageSeconds. Atlas kinds: 0=Noise,1=Foam,2=Dop.
      * SourceWakeBounds=(minX,minY,maxX,maxY); SourceWakeCount guards unused rows.
-     * SourceWakePacketInvSize=(1/5,1/160,0,0). Frame is fixed for a stamp's life.
+     * SourceWakePacketInvSize=(1/5,1/192,0,0). Frame is fixed for a stamp's life.
      */
     void ApplyToMaterial(UMaterialInstanceDynamic* Material) const;
     UFUNCTION(BlueprintCallable, Category="Naval|SourceWake") void ResetStamps();
     UFUNCTION(BlueprintPure, Category="Naval|SourceWake") int32 GetStampCount() const { return UploadedCount; }
 
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake") bool bEnabled = true;
-    UPROPERTY(EditAnywhere, Category="Naval|SourceWake", meta=(ClampMin="16",ClampMax="160")) int32 StampBudget = 160;
+    UPROPERTY(EditAnywhere, Category="Naval|SourceWake", meta=(ClampMin="16",ClampMax="192")) int32 StampBudget = 192;
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake", meta=(ClampMin="1",ClampMax="60")) float UploadHz = 60.f;
 
     // Explicit unit adapter: our imported 247.8m ship uses 1500cm/source unit.
@@ -58,6 +55,8 @@ public:
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake|Adapters") bool bApplySourceVelocityCurves = true;
     /** Calibrated lateral stream speed; source native velocity units remain unresolved. */
     UPROPERTY(EditAnywhere, Category="Naval|SourceWake|Adapters") float StreamVelocityAdapter = .25f;
+    UPROPERTY(EditAnywhere, Category="Naval|SourceWake|Adapters") float SternFoamWidthAdapter = .82f;
+    UPROPERTY(EditAnywhere, Category="Naval|SourceWake|Adapters") float SternFoamCoverageAdapter = .82f;
     // Source renderers request velocityOriented. The exact native CPU basis is
     // unresolved; this bounded adapter aligns texture axes to measured travel
     // at emission while anchors retain the hull frame. -WakeLegacyOrientation
@@ -81,4 +80,5 @@ private:
     float PreviousYaw = 0.f;
     float DiagnosticAccumulator = 0.f;
     bool bPacketDumped = false;
+    bool bPreviousSternWake = false;
 };

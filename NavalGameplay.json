@@ -1,12 +1,24 @@
 {
   "ship": {
     "max_speed_knots": 32.0,
-    "reload_seconds": 26.0,
-    "turret_turn_degrees_per_second": 5.0
+    "reload_seconds": 5.0,
+    "turret_turn_degrees_per_second": 30.0
+  },
+  "projectile": {
+    "muzzle_speed_meters_per_second": 560.0
+  },
+  "targets": {
+    "speed_knots": 30.0
   },
   "dispersion": {
-    "minimum_radius_meters": 6.0,
+    "angle_degrees": 0.50,
+    "minimum_radius_meters": 35.0,
     "lateral_radius_at_max_range_meters": 65.0,
     "longitudinal_radius_at_max_range_meters": 90.0
+  },
+  "secondary": {
+    "muzzle_speed_meters_per_second": 500.0,
+    "reload_seconds": 9.0,
+    "dispersion_angle_degrees": 2.2
   }
 }

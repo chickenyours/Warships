@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "source_build": 13533378,
+  "original_exe_sha256": "7952e18ef24ec7213557d4b9d694e8f969a0861275698348c7d50b4aeb37b330",
+  "map_profiles_sha256": "abd6509038fa739bbb12239ff98f75fd071306a3decc8be2a07faa0b6c99d1a1",
+  "shader": {
+    "name": "sea_037",
+    "dxbc_sha256": "637f0d859c73935fd4f2b3bab82d01ac516293bab2f55927f8eac657809bf861",
+    "uniform": "g_GlobalREMSH[7]",
+    "per_frame_offset_bytes": 1456
+  },
+  "packing": {
+    "input": "Base64-decoded 108 bytes, nine consecutive little-endian RGB float32 triplets c0..c8.",
+    "native_parser_va": "0x140236f90",
+    "native_packer_va": "0x14028bce0",
+    "first_three_vectors": "For color channel k=R,G,B: [float32(c0[k]-c6[k]), c1[k], c2[k], c3[k]].",
+    "next_three_vectors": "For color channel k=R,G,B: [c4[k], c5[k], float32(3*c6[k]), c7[k]].",
+    "last_vector": "[c8.R, c8.G, c8.B, 0].",
+    "shader_evaluation": "With source-space normal (x,y,z): dot(SH0..SH2,[1,y,z,x]) + dot(SH3..SH5,[y*x,z*y,z*z,x*z]) + SH6.rgb*(x*x-y*y).",
+    "evidence": "Original EXE disassembly at 0x1402370cb..0x14023710c checks/copies exactly 108 decoded bytes; 0x14028bce0..0x14028bee9 packs the seven vectors. sea_037.asm.txt declares g_GlobalREMSH[7] and evaluates it at lines 1113..1125.",
+    "limitation": "Static preset bytes and packing are recovered. Full runtime weather interpolation and the final object-to-PerFrame upload chain were not traced."
+  },
+  "presets": {
+    "Dock/Default": {
+      "recorded_source_ubersettings_sha256": "97409c654021c70e715f3c167e369c4049ca91fd49493facac78935f72a0943d",
+      "decoded_harmonics_sha256": "a773d8933db567a0af74910391dfd5262ea2cdd003f8812b17cde324584862e6",
+      "packed_float32_sha256": "f322801ca8a792da5db07eb34bdbd9cf12db9342fdc3bb5af4e44f0248767c27",
+      "packed_sh": [
+        [
+          0.16404324769973755,
+          0.1403806209564209,
+          -0.040807392448186874,
+          0.06666199862957001
+        ],
+        [
+          0.19591861963272095,
+          0.1597432792186737,
+          -0.047884855419397354,
+          0.08034470677375793
+        ],
+        [
+          0.2574111223220825,
+          0.21691477298736572,
+          -0.0502832867205143,
+          0.09306840598583221
+        ],
+        [
+          0.06670615822076797,
+          -0.02824491821229458,
+          0.006947917398065329,
+          -0.02734949439764023
+        ],
+        [
+          0.07430710643529892,
+          -0.03129374608397484,
+          0.0067741964012384415,
+          -0.0362398661673069
+        ],
+        [
+          0.08711323887109756,
+          -0.03384525701403618,
+          0.0014712115516886115,
+          -0.05007354915142059
+        ],
+        [
+          0.011692286469042301,
+          0.014046583324670792,
+          0.013204644434154034,
+          0.0
+        ]
+      ]
+    },
+    "01_solomon_islands/Cloudy": {
+      "recorded_source_ubersettings_sha256": "c0ffa7c4a410f650b932abd0411fbc62da4c052574a14e4073a8398be037ff89",
+      "decoded_harmonics_sha256": "4b2acb79887c8c793b6908d8184d9e2b604383f327b2742355951c252b3df593",
+      "packed_float32_sha256": "439cdc10c603ab7bd800f5094e3d417404c20ba833895075e35ace0f1385e29f",
+      "packed_sh": [
+        [
+          0.06906025856733322,
+          0.05231202021241188,
+          0.014618285931646824,
+          0.023261336609721184
+        ],
+        [
+          0.09293998777866364,
+          0.06420857459306717,
+          0.014373981393873692,
+          0.02345702424645424
+        ],
+        [
+          0.1545945405960083,
+          0.11328455805778503,
+          0.011557311750948429,
+          0.02155456319451332
+        ],
+        [
+          0.007719068322330713,
+          0.011774607002735138,
+          0.006073000840842724,
+          0.012297934852540493
+        ],
+        [
+          0.00880962610244751,
+          0.011436210945248604,
+          0.0039111594669520855,
+          0.013019736856222153
+        ],
+        [
+          0.008996782824397087,
+          0.009020856581628323,
+          -0.0025756857357919216,
+          0.013275288045406342
+        ],
+        [
+          0.004514610394835472,
+          0.005193457473069429,
+          0.0041259098798036575,
+          0.0
+        ]
+      ]
+    }
+  }
+}

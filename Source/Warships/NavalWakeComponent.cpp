@@ -2,13 +2,28 @@
 
 #include "ShipSystems.h"
 #include "SeaEnvironment.h"
+#include "NavalEffectSprites.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "ProceduralMeshComponent.h"
 
 namespace
 {
+    float SprayCurve(TConstArrayView<FVector2f> Keys, float Input)
+    {
+        for (int32 Index = 1; Index < Keys.Num(); ++Index)
+        {
+            const FVector2f& A = Keys[Index - 1];
+            const FVector2f& B = Keys[Index];
+            if (Input <= B.X)
+                return FMath::Lerp(A.Y, B.Y, FMath::Clamp((Input - A.X) / (B.X - A.X), 0.f, 1.f));
+        }
+        return Keys.Last().Y;
+    }
+
     void ReserveWaterDisplacementBounds(TArray<FVector>& Vertices, TArray<FVector>& Normals,
         TArray<FVector2D>& UV, TArray<FLinearColor>& Colors, TArray<FProcMeshTangent>& Tangents,
         float WaterPlaneOffset)
@@ -64,6 +79,16 @@ void UNavalWakeComponent::BeginPlay()
     }
     AddTickPrerequisiteComponent(Ship->Motion);
     PreviousShipPosition = Ship->GetActorLocation();
+    if (GetWorld()->GetNetMode() != NM_DedicatedServer && !FParse::Param(FCommandLine::Get(), TEXT("NoSourceBowSpray")))
+    {
+        BowSpray = UNavalEffectSprites::AttachTo(*Ship);
+        if (!BowSpray->SetAtlas(0, TEXT("M_BowSpray")))
+        {
+            BowSpray->DestroyComponent();
+            BowSpray = nullptr;
+        }
+        SprayRandom.Initialize(Ship->GetUniqueID());
+    }
     if (!bCompositeOnOcean) EnsureFallbackMeshes();
 }
 
@@ -94,6 +119,7 @@ void UNavalWakeComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     if (IsValid(TrailMesh)) TrailMesh->DestroyComponent();
     if (IsValid(BowMesh)) BowMesh->DestroyComponent();
+    if (IsValid(BowSpray)) BowSpray->DestroyComponent();
     Super::EndPlay(Reason);
 }
 
@@ -105,6 +131,8 @@ void UNavalWakeComponent::ResetWake()
     bWasEmitting = false;
     bHasCurrentHead = false;
     BowStrength = 0.f;
+    SprayRemainder = 0.f;
+    if (BowSpray) BowSpray->ResetSprites();
     if (TrailMesh) TrailMesh->ClearAllMeshSections();
     if (BowMesh) BowMesh->ClearAllMeshSections();
     if (Ship) PreviousShipPosition = Ship->GetActorLocation();
@@ -197,6 +225,7 @@ void UNavalWakeComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 
     const float Response = 1.f - FMath::Exp(-DeltaTime / .8f);
     BowStrength = FMath::Lerp(BowStrength, bEmitting ? Strength : 0.f, Response);
+    UpdateBowSpray(DeltaTime, Time, Forward, SpeedKnots, bEmitting && !bReverse);
     bHasCurrentHead = bHasLiveHead;
     if (bHasCurrentHead) CurrentHead = LiveHead;
     if (bCompositeOnOcean)
@@ -217,6 +246,74 @@ void UNavalWakeComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     MeshUpdateTime = 0.f;
     BuildRibbons(Time, bHasLiveHead ? &LiveHead : nullptr);
     BuildBow(Forward, BowStrength, bReverse);
+}
+
+void UNavalWakeComponent::UpdateBowSpray(float DeltaTime, double Time, const FVector& Forward, float Knots, bool bEmit)
+{
+    if (!BowSpray || !bEmit)
+    {
+        SprayRemainder = 0.f;
+        return;
+    }
+
+    // WakeTraceForward_front/high, Sprey_L and Sprey_R. Map ship speed to
+    // Intensity 0 like the existing source wake. Channel 2 selects the enabled branch.
+    static const FVector2f RateKeys[] = {{0,0},{.7222f,0},{.8333f,.2267f},{1.0278f,.593f},
+        {1.417f,.8f},{1.8333f,.8721f},{10,1.5f}};
+    static const FVector2f SizeKeys[] = {{0,0},{.4444f,.186f},{.6944f,.3953f},{1,.884f},{5,1},{10,1}};
+    static const FVector2f IndexKeys[] = {{0,.7f},{3.2906f,1.2f},{7,.7f}};
+    static const FNavalEffectColorKey PortTint[] = {
+        {0,FLinearColor(1.25f,1.25f,1.25f,0)}, {.0464f,FLinearColor::White},
+        {.4986f,FLinearColor::White}, {.8f,FLinearColor(1,1,1,0)}};
+    static const FNavalEffectColorKey StarboardTint[] = {
+        {0,FLinearColor(1.25f,1.25f,1.25f,0)}, {.0464f,FLinearColor::White},
+        {.5043f,FLinearColor::White}, {.8f,FLinearColor(1,1,1,0)}};
+    constexpr float Units = 1500.f;
+    const float Intensity = 10.f * FMath::Clamp(Knots / 32.f, 0.f, 1.f);
+    const float Rate = 25.f * SprayCurve(RateKeys, Intensity);
+    if (Rate <= 0.f) return;
+
+    SprayRemainder += Rate * FMath::Min(DeltaTime, .15f);
+    if (SprayRemainder < 1.f) return;
+    const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
+    const FVector Anchor = Ship->GetActorLocation() + Forward * (HullLength * (12163.65f / 24783.f));
+    const float Drift = FMath::Min(Intensity / 5.f, 1.f);
+    const float AgeRate = 1.5f - .5f * Drift;
+    while (SprayRemainder >= 1.f)
+    {
+        SprayRemainder -= 1.f;
+        const float Age = SprayRemainder / Rate;
+        FVector Birth = Anchor - Ship->GetVelocity() * Age;
+        Birth.Z = ASeaEnvironment::WaterHeight(Birth, Time - Age) + 12.;
+        const float SizeGain = SprayCurve(SizeKeys, Intensity) * SprayCurve(IndexKeys, float(SprayIndex));
+        SprayIndex = (SprayIndex + 1) % 7;
+        for (int32 Side : {-1, 1})
+        {
+            FNavalEffectSprite Sprite;
+            Sprite.Origin = Birth;
+            Sprite.Velocity = Forward * (.623f * Intensity * Units)
+                + (Right * (Side * SprayRandom.FRandRange(.3f, .8f)) + FVector::UpVector * .35f) * (Units * Drift);
+            Sprite.StreamVelocity = Right * (Side * Units * Drift);
+            Sprite.StreamHalfLife = .125f;
+            Sprite.bHorizontalStream = true;
+            Sprite.VerticalJerk = -12.f * Units / .8f;
+            const float Size = 2.f * Units * SprayRandom.FRandRange(.7f, .8f) * SizeGain;
+            Sprite.Size = FVector2D(Size, Size);
+            Sprite.StartScale = .047f;
+            Sprite.AgeRate = AgeRate;
+            Sprite.Lifetime = .8f / AgeRate;
+            Sprite.Age = Age;
+            Sprite.FadeOut = 0.f;
+            Sprite.Roll = SprayRandom.FRandRange(0.f, 2.f * PI);
+            Sprite.Atlas = FIntPoint(7, 7);
+            Sprite.FirstFrame = 6;
+            Sprite.LastFrame = 43;
+            Sprite.FrameRate = 32.f;
+            Sprite.MotionWarp = .017f;
+            Sprite.TintKeys = Side < 0 ? MakeArrayView(PortTint) : MakeArrayView(StarboardTint);
+            BowSpray->AddSprite(Sprite);
+        }
+    }
 }
 
 void UNavalWakeComponent::ApplySurfaceParameters(UMaterialInstanceDynamic* Material) const

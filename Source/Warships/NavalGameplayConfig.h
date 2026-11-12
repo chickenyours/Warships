@@ -2,8 +2,8 @@
 
 class UShipDefinition;
 
-/** Reads NavalGameplay.json from the editor project root or packaged game root. */
+/** Loads gameplay overrides from the launcher or the default project and package locations. */
 struct FNavalGameplayConfig
 {
-    static void Apply(UShipDefinition& Definition);
+    static void Apply(UShipDefinition& Definition, bool bSecondary = false);
 };
